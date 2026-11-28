@@ -232,6 +232,9 @@
 .erp-col-manufacturer,.erp-col-quantity {white-space:nowrap}
 .erp-col-quantity {font-weight:700}
 .erp-preferences { max-width: 1040px; }
+.erp-shop-tabs { display:flex; flex-wrap:wrap; gap:.5rem; }
+.erp-shop-tabs .erp-button[aria-pressed=true] { color:#a1121b; background:#fff0f1; border-color:#f0bdc1; }
+.erp-report-dates { justify-content:flex-start; flex-wrap:wrap; padding:0 1rem .75rem; }
 .erp-preferences h2 { font-weight: 750; }
 .erp-preference-options {
   display: grid;
