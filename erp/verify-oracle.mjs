@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {features,oracleMenu} from './catalog.mjs';
 import {createDemoRepository,pendingDeliveriesForYear,stockReceiptCosts,purchaseStatistics,knownStock} from './repository.mjs';
 import {dashboardPreferences,dashboardPresets,linkedWorkspaces,workspaceMenu} from './workspace-navigation.mjs';
+import {postedAccountBalances,sortRows,statementRows,withinDates} from './reporting.mjs';
 
 const menu = [
   [
@@ -253,3 +254,27 @@ const billId=desk.save(draftBill,{branch_id:'a',supplier_id:desk.get().suppliers
 assert.equal(desk.get().supplierBills.find(row=>row.id===billId).status,'draft');
 assert.throws(()=>desk.action(draftBill,billId,'post'),/no longer available/);
 console.log('46 ERP entries, persisted dashboards, customer segments, bank account validation and draft controls passed.');
+const branchIds=desk.get().branches.map(branch=>branch.id);
+desk.saveDashboard('all',{preset:'owner',name:'Company overview'});
+desk.saveDashboard(branchIds[0],{preset:'shop',name:'  Counter team  ',order:['shop','activity'],hidden:['branches']});
+desk.saveDashboard(branchIds[1],{preset:'accountant',name:'Branch accounts'});
+const reopened=createDemoRepository(seed,{rows:[]},storage,{examples:true}).get().profile;
+assert.equal(dashboardPreferences(reopened,'all').name,'Company overview');
+assert.equal(dashboardPreferences(reopened,branchIds[0]).name,'Counter team');
+assert.equal(dashboardPreferences(reopened,branchIds[1]).preset,'accountant');
+assert.throws(()=>desk.saveDashboard('missing',{preset:'shop'}),/active shop/);
+const sortable=[{number:'INV-1',total:4},{number:'INV-10',total:21},{number:'INV-2',total:9},{number:'',total:null}];
+assert.deepEqual(sortRows(sortable,['number',1]).map(x=>x.number),['INV-1','INV-2','INV-10','']);
+assert.deepEqual(sortRows(sortable,['total',-1]).map(x=>x.total),[21,9,4,null]);
+assert(withinDates('2026-11-28T18:25:00Z','2026-11-28','2026-11-28'));
+const sample={demoAccounts:[{id:'cash',name:'Cash',account_type:'Asset'},{id:'sales',name:'Sales',account_type:'Income'}],journal:[
+  {branch_id:'a',date:'2026-11-01',status:'posted',lines:[{account:'cash',debit:25.25},{account:'sales',credit:25.25}]},
+  {branch_id:'b',date:'2026-11-01',status:'posted',lines:[{account:'cash',debit:10},{account:'sales',credit:10}]},
+  {branch_id:'a',date:'2026-12-01',status:'posted',lines:[{account:'cash',debit:15},{account:'sales',credit:15}]},
+  {branch_id:'a',date:'2026-11-02',status:'draft',lines:[{account:'cash',debit:5},{account:'sales',credit:5}]},
+]};
+const ledger=postedAccountBalances(sample,'a','2026-11-01','2026-11-30');
+assert.deepEqual(ledger.map(row=>row.total),[25.25,-25.25]);
+assert.equal(statementRows(ledger,'profit-loss').at(-1).total,25.25);
+assert.equal(statementRows(ledger,'balance-sheet').at(-1).total,25.25);
+console.log('Shop layouts, natural sorting, date cutoffs and posted-ledger statements passed.');
