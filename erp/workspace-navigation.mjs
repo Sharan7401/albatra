@@ -51,15 +51,20 @@ export const dashboardPresets = {
   shop: {label: 'Shop', widgets: ['shop', 'metrics', 'activity']},
 };
 
-export function dashboardPreferences(profile) {
-  const layout = profile?.dashboardLayout;
-  const preset = Object.hasOwn(dashboardPresets, layout?.preset) ? layout.preset : 'owner';
+export function dashboardPreferences(profile, branch = profile?.branch_id || 'all') {
+  const layout = profile?.dashboardLayouts?.[branch] ?? (branch === 'all' ? profile?.dashboardLayout : undefined);
+  return normalizeDashboardLayout(layout, branch === 'all' ? 'owner' : 'shop');
+}
+
+export function normalizeDashboardLayout(layout, fallback = 'owner') {
+  const preset = Object.hasOwn(dashboardPresets, layout?.preset) ? layout.preset : fallback;
   const ordered = Array.isArray(layout?.order) ? layout.order : [];
   const hidden = Array.isArray(layout?.hidden) ? layout.hidden : [];
   const defaults = dashboardPresets[preset].widgets;
   const order = [...new Set([...ordered.filter(key => Object.hasOwn(dashboardWidgets, key)), ...defaults, ...Object.keys(dashboardWidgets)])];
   return {
     preset,
+    name: typeof layout?.name === 'string' ? layout.name.trim().slice(0, 80) : '',
     order,
     hidden: Array.isArray(layout?.hidden)
       ? hidden.filter(key => Object.hasOwn(dashboardWidgets, key))

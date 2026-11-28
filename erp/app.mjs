@@ -2,7 +2,8 @@ import {features,numberOf,oracleMenu} from './catalog.mjs';
 import {canArchive,canEdit,createDemoRepository,dashboardSnapshot,find,isArchived,historicalPrice,invoiceBalance,knownStock,permittedActions,purchaseBalance,purchaseLineProgress,purchaseStatistics,pendingDeliveriesForYear,stockReceiptCosts,today} from './repository.mjs';
 import {downloadCSV,mappingFields,previewWorkbook,readWorkbook,sheetHeaders} from './import.mjs';
 import clientSheets from './client-catalogue.mjs';
-import {dashboardPreferences,dashboardPresets,dashboardWidgets,linkedWorkspaces,workspaceMenu} from './workspace-navigation.mjs';
+import {dashboardPreferences,dashboardPresets,dashboardWidgets,linkedWorkspaces,normalizeDashboardLayout,workspaceMenu} from './workspace-navigation.mjs';
+import {postedAccountBalances,sortRows,statementRows,withinDates} from './reporting.mjs';
 
 export function createWorkspaceStore(seed) {
   const examples = seed();
@@ -90,6 +91,9 @@ export function makeERPComponents({React,Link,useLocation,useNavigate,useParams,
     actions&&h('div',{className:'erp-heading-actions'},actions));
   const flash=(message,error=true)=>message&&h('p',{role:error?'alert':'status',className:error?'erp-error':'erp-success'},message);
   const panel=(children,props={})=>h('section',{className:'erp-panel',...props},children);
+  const sortHeader=([key,label],sort,setSort)=>h('th',{key,scope:'col',
+    'aria-sort':sort[0]===key?(sort[1]===1?'ascending':'descending'):undefined},
+    btn(label+(sort[0]===key?(sort[1]===1?' ↑':' ↓'):''),()=>setSort([key,sort[0]===key?-sort[1]:1]),{className:'erp-sort'}));
   const keyFor=(row)=>row.id || numberOf(row);
   function Modal({heading,children,onClose,print=false,drawer=false}) {
     const dialog=useRef(null);
@@ -228,52 +232,87 @@ export function makeERPComponents({React,Link,useLocation,useNavigate,useParams,
       : panel(link('Choose dashboard widgets',routeFor('app-settings')));
   }
   function DashboardHero({snapshot}) {
-    const {data}=useDemo();
-    const {preset}=dashboardPreferences(data.profile);
+    const {data,repository}=useDemo();
+    const [error,setError]=useState('');
+    const {name,preset}=dashboardPreferences(data.profile);
     const scope=snapshot.scope?snapshot.branches[0]?.name:'All branches';
-    return h('header',{className:'erp-dashboard-hero'},
+    const shops=[['all','All branches'],...data.branches.filter(row=>!isArchived(row)).map(row=>[row.id,row.name])];
+    const switchShop=branch=>{
+      try {repository.profile({branch_id:branch});setError('');}
+      catch(error) {setError(error.message);}
+    };
+    return h(React.Fragment,null,h('header',{className:'erp-dashboard-hero'},
       h('div',{className:'erp-hero-copy'},
         h('p',{className:'erp-hero-scope'},h('span',{'aria-hidden':true}),scope),
-        h('h1',null,`${dashboardPresets[preset].label} Dashboard`)),
+        h('h1',null,name||(snapshot.scope?`${scope} Dashboard`:`${dashboardPresets[preset].label} Dashboard`))),
       h('div',{className:'erp-hero-actions'},
         link('Customize dashboard',routeFor('app-settings'),{className:'erp-button erp-hero-secondary'}),
         link('Sales invoices',routeFor('sales-invoices'),{className:'erp-button erp-hero-secondary'}),
-        link('New quotation',routeFor('quotes')+'?new=1',{className:'erp-button erp-primary'})));
+        link('New quotation',routeFor('quotes')+'?new=1',{className:'erp-button erp-primary'}))),
+      h('div',{className:'erp-shop-tabs',role:'group','aria-label':'Shop dashboards'},
+        shops.map(([id,label])=>btn(label,()=>switchShop(id),{key:id,'aria-pressed':(snapshot.scope||'all')===id}))),
+      flash(error));
   }
 
   function AppSettings() {
     const {data,repository}=useDemo();
-    const preferences=dashboardPreferences(data.profile);
-    const {preset,order,hidden}=preferences;
     const [message,setMessage]=useState(null);
-    const save=patch=>{
-      try {repository.profile(patch);setMessage({text:'Preferences saved.',error:false});}
+    const branch=data.profile.branch_id||'all';
+    const change=patch=>{
+      try {repository.profile(patch);setMessage(null);}
       catch(error) {setMessage({text:error.message,error:true});}
+    };
+    return h('div',{className:'erp-space erp-preferences'},
+      title('App Settings','Customize and save a layout for each shop.',link('View dashboard',routeFor('dashboard')),'Settings'),
+      message&&flash(message.text,message.error),
+      panel(h(React.Fragment,null,h('h2',null,'Navigation and shop'),
+        h('div',{className:'erp-preference-options'},
+          h('label',{className:'erp-field'},'Navigation layout',
+            h('select',{value:data.profile.navigation||'sidebar',onChange:event=>change({navigation:event.target.value})},
+              h('option',{value:'sidebar'},'Sidebar'),h('option',{value:'grid'},'Grid'))),
+          h('label',{className:'erp-field'},'Dashboard to customize',
+            h('select',{value:branch,onChange:event=>change({branch_id:event.target.value})},h('option',{value:'all'},'All branches'),
+              data.branches.filter(row=>!isArchived(row)).map(row=>h('option',{key:row.id,value:row.id},row.name))))))),
+      h(DashboardEditor,{key:branch,branch}));
+  }
+
+  function DashboardEditor({branch}) {
+    const {data,repository}=useDemo();
+    const saved=dashboardPreferences(data.profile,branch);
+    const [draft,setDraft]=useState(saved);
+    const [message,setMessage]=useState(null);
+    const {preset,order,hidden}=draft;
+    const edit=patch=>{setDraft({...draft,...patch});setMessage(null);};
+    const save=event=>{
+      event.preventDefault();
+      try {
+        repository.saveDashboard(branch,draft);
+        setDraft(normalizeDashboardLayout(draft));
+        setMessage({text:'Dashboard saved for this shop.',error:false});
+      } catch(error) {setMessage({text:error.message,error:true});}
     };
     const move=(index,direction)=>{
       const next=[...order];
       [next[index],next[index+direction]]=[next[index+direction],next[index]];
-      save({dashboardLayout:{...preferences,order:next}});
+      edit({order:next});
     };
-    return h('div',{className:'erp-space erp-preferences'},
-      title('App Settings','Personalize your navigation and dashboard.',link('View dashboard',routeFor('dashboard')),'Settings'),
+    return h('form',{className:'erp-space',onSubmit:save},
       message&&flash(message.text,message.error),
-      panel(h(React.Fragment,null,h('h2',null,'Navigation and dashboard'),
+      panel(h(React.Fragment,null,h('h2',null,'Dashboard layout'),
         h('div',{className:'erp-preference-options'},
-          h('label',{className:'erp-field'},'Navigation layout',
-            h('select',{value:data.profile.navigation||'sidebar',onChange:event=>save({navigation:event.target.value})},
-              h('option',{value:'sidebar'},'Sidebar'),h('option',{value:'grid'},'Grid'))),
+          h('label',{className:'erp-field'},'Dashboard name',h('input',{value:draft.name,maxLength:80,onChange:event=>edit({name:event.target.value})})),
           h('label',{className:'erp-field'},'Dashboard preset',
-            h('select',{value:preset,onChange:event=>save({dashboardLayout:{preset:event.target.value}})},
+            h('select',{value:preset,onChange:event=>edit(normalizeDashboardLayout({name:draft.name,preset:event.target.value}))},
               Object.entries(dashboardPresets).map(([value,{label}])=>h('option',{key:value,value},label))))))),
       panel(h(React.Fragment,null,
-        h('div',{className:'erp-toolbar'},h('h2',null,'Dashboard widgets'),btn('Reset preset',()=>save({dashboardLayout:{preset}}))),
+        h('div',{className:'erp-toolbar'},h('h2',null,'Dashboard widgets'),btn('Reset preset',()=>edit(normalizeDashboardLayout({name:draft.name,preset})))),
         h('ul',{className:'erp-widget-list'},order.map((key,index)=>h('li',{key},
-          h('label',null,h('input',{type:'checkbox',checked:!hidden.includes(key),onChange:event=>save({dashboardLayout:{...preferences,hidden:event.target.checked?hidden.filter(value=>value!==key):[...hidden,key]}})}),dashboardWidgets[key]),
+          h('label',null,h('input',{type:'checkbox',checked:!hidden.includes(key),onChange:event=>edit({hidden:event.target.checked?hidden.filter(value=>value!==key):[...hidden,key]})}),dashboardWidgets[key]),
           h('span',{className:'erp-actions'},
             btn('↑',()=>move(index,-1),{disabled:index===0,'aria-label':`Move ${dashboardWidgets[key]} up`}),
-            btn('↓',()=>move(index,1),{disabled:index===order.length-1,'aria-label':`Move ${dashboardWidgets[key]} down` })))))))
-    );
+            btn('↓',()=>move(index,1),{disabled:index===order.length-1,'aria-label':`Move ${dashboardWidgets[key]} down` }))))))),
+      h('div',{className:'erp-actions'},h('button',{type:'submit',className:'erp-button erp-primary'},'Save dashboard'),
+        btn('Discard edits',()=>{setDraft(saved);setMessage(null);})));
   }
 
   function LinkedWorkspace({screen}) {
@@ -344,16 +383,17 @@ export function makeERPComponents({React,Link,useLocation,useNavigate,useParams,
 
   function DashboardOverview({snapshot}) {
     const {data,repository}=useDemo();
+    const [sort,setSort]=useState(['name',1]);
     const currency=data.settings.currency;
     const format=value=>money(value,currency);
-    const labels=['Branch','Stocked items','Invoiced sales','Customer outstanding','Supplier outstanding','Incoming transfers'];
+    const columns=[['name','Branch'],['stockedItems','Stocked items'],['invoiced','Invoiced sales'],['receivables','Customer outstanding'],['payables','Supplier outstanding'],['incomingTransfers','Incoming transfers']];
     return h('section',{className:'erp-space erp-branch-overview','aria-label':'Branch overview'},
       h('div',{className:'erp-toolbar erp-dashboard-heading'},
         h('div',null,h('h2',{className:'font-heading text-sm font-bold'},'Branch overview'),h('p',{className:'text-xs text-muted-foreground'},snapshot.clientItems?`${snapshot.clientItems} client items in the catalogue. Stock and financial figures come from demo transactions.`:'Built-in demo records.'))),
       flash(repository.startupError),
       h('div',{className:'erp-table-wrap'},h('table',{className:'erp-table'},
-        h('thead',null,h('tr',null,labels.map(label=>h('th',{key:label,scope:'col'},label)))),
-        h('tbody',null,snapshot.branches.map(row=>h('tr',{key:row.id},
+        h('thead',null,h('tr',null,columns.map(column=>sortHeader(column,sort,setSort)))),
+        h('tbody',null,sortRows(snapshot.branches,sort).map(row=>h('tr',{key:row.id},
           h('th',{scope:'row'},row.name),h('td',null,row.stockedItems),h('td',null,row.invoiceCount?format(row.invoiced):'—'),
           h('td',null,format(row.receivables)),h('td',null,format(row.payables)),h('td',null,row.incomingTransfers)))))));
   }
@@ -525,14 +565,14 @@ export function makeERPComponents({React,Link,useLocation,useNavigate,useParams,
     if(entity==='activity')return {id:row.id,record:row,number:numberOf(row),name:row.name,actor:row.actor||'—',account:row.branch_id?branchName(state,row.branch_id):'—',branch_id:row.branch_id,date:row.timestamp||row.date,status:displayStatus(row.status),entity};
     return {id:row.id,record:row,number:numberOf(row),name:row.product_name||row.name||row.notes||row.recipient||row.account||'',account:row.customer_name||row.supplier_name||find(state,'customers',row.customer_id)?.name||find(state,'suppliers',row.supplier_id)?.name||find(state,'products',row.product_id)?.name||(row.branch_id?branchName(state,row.branch_id):row.city||row.description_ar||''),branch_id:row.branch_id,date:entityDate(row),status:displayStatus(row.status||'active'),total:row.total??row.amount??row.selling_price??row.quantity??'',entity};
   }
-  function reportRows(state,mode,selectedBranch='all') {
+  function reportRows(state,mode,selectedBranch='all',from='',through='') {
     const view=(entries,entity)=>entries.map(row=>toRow(state,row,entity));
-    const inScope=x=>selectedBranch==='all'||x.branch_id===selectedBranch;
+    const inScope=x=>(selectedBranch==='all'||x.branch_id===selectedBranch)&&withinDates(entityDate(x),from,through);
     const posted=rows=>rows.filter(x=>x.status==='posted');
     const scopedPosted=rows=>posted(rows).filter(inScope);
     const priced=(rows,kind)=>view(rows,kind).map(x=>({...x,total:x.record.amount??x.record.total??0}));
     const history=()=>view(state.activity,'activity');
-    const stock=()=>state.products.filter(p=>!isArchived(p)).flatMap(p=>[...state.branches,...(knownStock(state,p.id,'IN-TRANSIT')?[{id:'IN-TRANSIT',name:'In transit'}]:[])].map(b=>({id:`${p.id}|${b.id}`,record:p,number:p.sku,name:p.name,account:b.name,branch_id:b.id,date:'',status:knownStock(state,p.id,b.id)>asPositive(p.reorder_level)?'Available':'Low / zero',total:knownStock(state,p.id,b.id),entity:'products'})));
+    const stock=()=>state.products.filter(p=>!isArchived(p)).flatMap(p=>[...state.branches.filter(b=>!isArchived(b)),...(knownStock(state,p.id,'IN-TRANSIT')?[{id:'IN-TRANSIT',name:'In transit'}]:[])].map(b=>({id:`${p.id}|${b.id}`,record:p,number:p.sku,name:p.name,account:b.name,branch_id:b.id,date:'',status:knownStock(state,p.id,b.id)>asPositive(p.reorder_level)?'Available':'Low / zero',total:knownStock(state,p.id,b.id),entity:'products'})));
     const invoices=state.invoices.filter(x=>!['draft','cancelled','archived'].includes(x.status));
     const purchases=state.purchases.filter(x=>!['draft','cancelled','archived'].includes(x.status));
     switch(mode) {
@@ -554,8 +594,8 @@ export function makeERPComponents({React,Link,useLocation,useNavigate,useParams,
       case 'financial': {
         const measures=[
           ['Invoiced sales',invoices.filter(inScope).reduce((s,r)=>s+Number(r.total||0),0)],
-          ['Customer outstanding',invoices.filter(inScope).reduce((s,r)=>s+invoiceBalance(r),0)],
-          ['Supplier outstanding',purchases.filter(inScope).reduce((s,r)=>s+purchaseBalance(r),0)],
+          ['Current balance on included invoices',invoices.filter(inScope).reduce((s,r)=>s+invoiceBalance(r),0)],
+          ['Current balance on included purchases',purchases.filter(inScope).reduce((s,r)=>s+purchaseBalance(r),0)],
           ['Customer receipt vouchers',scopedPosted(state.customerPayments).reduce((s,r)=>s+Number(r.amount||0),0)],
           ['Supplier payment vouchers',scopedPosted(state.supplierPayments).reduce((s,r)=>s+Number(r.amount||0),0)],
           ['Expense vouchers',scopedPosted(state.expenses).reduce((s,r)=>s+Number(r.amount||0),0)],
@@ -570,37 +610,78 @@ export function makeERPComponents({React,Link,useLocation,useNavigate,useParams,
       default:return history();
     }
   }
+  const dateField=(label,value,setValue,limit={})=>h('label',{className:'erp-field'},label,
+    h('input',{type:'date',value,onChange:event=>setValue(event.target.value),...limit}));
+  function StatementReports() {
+    const {data}=useDemo();
+    const [statement,setStatement]=useState('trial-balance');
+    const [from,setFrom]=useState('');
+    const [through,setThrough]=useState('');
+    const [sort,setSort]=useState(['number',1]);
+    const branch=data.profile.branch_id||'all';
+    const columns=[['number','Account code'],['name','Account'],['account','Type'],
+      ...(statement==='trial-balance'?[['debit','Debits posted'],['credit','Credits posted']]:[]),
+      ['total',statement==='trial-balance'?'Net debit / credit':'Amount']];
+    const valid=!from||!through||from<=through||statement!=='profit-loss';
+    const balances=valid?postedAccountBalances(data,branch,statement==='profit-loss'?from:'',through):[];
+    const rows=balances.length?sortRows(statementRows(balances,statement),sort):[];
+    const numeric=new Set(['debit','credit','total']);
+    const totals=balances.reduce(([debit,credit],row)=>[debit+Math.round(row.debit*100),credit+Math.round(row.credit*100)],[0,0]);
+    const csv=()=>downloadCSV(statement+'.csv',[columns.map(([,label])=>label),...rows.map(row=>columns.map(([key])=>row[key]))]);
+    return h('div',{className:'erp-space erp-record-page'},
+      title('Account Statements',`Posted demo journal · ${branch==='all'?'All branches':branchName(data,branch)}`,btn('Export CSV',csv,{disabled:!rows.length}),'Reports and Analysis'),
+      panel(h('div',{className:'erp-preference-options'},
+        h('label',{className:'erp-field'},'Statement',h('select',{value:statement,onChange:event=>{setStatement(event.target.value);setSort(['number',1]);}},
+          h('option',{value:'trial-balance'},'Trial balance'),h('option',{value:'profit-loss'},'Profit and loss'),h('option',{value:'balance-sheet'},'Balance sheet'))),
+        statement==='profit-loss'&&dateField('From',from,setFrom,{max:through||undefined}),
+        dateField(statement==='profit-loss'?'Through':'As of',through,setThrough,{min:statement==='profit-loss'&&from||undefined}))),
+      !valid&&flash('The end date must be on or after the start date.'),
+      h('p',null,'Figures include posted demo entries only. Opening balances and cost-of-sales completeness require validation.'),
+      statement==='trial-balance'&&balances.length>0&&h('p',{role:'status'},`Posted debits ${money(totals[0]/100,data.settings.currency)} · Posted credits ${money(totals[1]/100,data.settings.currency)}${totals[0]===totals[1]?'':' · Imbalance'}`),
+      h('div',{className:'erp-table-wrap'},h('table',{className:'erp-table'},
+        h('thead',null,h('tr',null,columns.map(column=>sortHeader(column,sort,setSort)))),
+        h('tbody',null,rows.length?rows.map(row=>h('tr',{key:row.id},columns.map(([key])=>h('td',{key},numeric.has(key)&&row[key]!=null?money(row[key],data.settings.currency):row[key]||'—')))):
+          h('tr',null,h('td',{colSpan:columns.length},'No posted entries for this selection.'))))));
+  }
   function CustomReports() {
-    const sources={sales:'Sales',stock:'Inventory',journal:'General ledger',history:'Activity'};
+    const sources={sales:'Sales',purchases:'Purchases',stock:'Inventory on hand',movements:'Stock movements',journal:'General ledger',banks:'Bank ledger',history:'Activity'};
     const {data,repository}=useDemo();
     const saved=data.profile.customReport||{};
     const [mode,setMode]=useState(Object.hasOwn(sources,saved.mode)?saved.mode:'sales');
     const [query,setQuery]=useState(saved.query||'');
+    const [from,setFrom]=useState(saved.from||'');
+    const [through,setThrough]=useState(saved.through||'');
+    const [sort,setSort]=useState(Array.isArray(saved.sort)?saved.sort:['number',1]);
     const [selected,setSelected]=useState(()=>ordinaryColumns.map(([key])=>key).filter(key=>!Array.isArray(saved.columns)||saved.columns.includes(key)));
     const [message,setMessage]=useState(null);
     const columns=ordinaryColumns.filter(([key])=>selected.includes(key));
     const scope=data.profile.branch_id||'all';
-    const rows=useMemo(()=>reportRows(data,mode,scope).filter(row=>
-      (scope==='all'||row.branch_id===scope)&&(!query||ordinaryColumns.some(([key])=>searchText(row[key]).includes(searchText(query))))),
-    [data,mode,scope,query]);
+    const dated=mode!=='stock';
+    const valid=!dated||!from||!through||from<=through;
+    const rows=useMemo(()=>valid?sortRows(reportRows(data,mode,scope,dated?from:'',dated?through:'').filter(row=>
+      (scope==='all'||row.branch_id===scope)&&(!dated||withinDates(row.date,from,through))&&
+      (!query||ordinaryColumns.some(([key])=>searchText(row[key]).includes(searchText(query))))),sort):[],
+    [data,mode,scope,query,dated,valid,from,through,sort]);
     const save=()=>{
-      try {repository.profile({customReport:{mode,query,columns:selected}});setMessage({text:'Report saved.',error:false});}
+      try {repository.profile({customReport:{mode,query,from,through,sort,columns:selected}});setMessage({text:'Report saved.',error:false});}
       catch(error) {setMessage({text:error.message,error:true});}
     };
     const csv=()=>downloadCSV(mode+'-custom-report.csv',[columns.map(([,label])=>label),...rows.map(row=>columns.map(([key])=>row[key]))]);
     const filters=panel(h(React.Fragment,null,h('div',{className:'erp-preference-options'},
       h('label',{className:'erp-field'},'Data source',h('select',{value:mode,onChange:event=>setMode(event.target.value)},Object.entries(sources).map(([key,label])=>h('option',{key,value:key},label)))),
-      h('label',{className:'erp-field'},'Search results',h('input',{value:query,onChange:event=>setQuery(event.target.value)}))),
+      h('label',{className:'erp-field'},'Search results',h('input',{value:query,onChange:event=>setQuery(event.target.value)})),
+      dated&&dateField('From',from,setFrom,{max:through||undefined}),dated&&dateField('Through',through,setThrough,{min:from||undefined})),
       h('fieldset',{className:'erp-actions'},h('legend',null,'Columns'),ordinaryColumns.map(([key,label])=>h('label',{key},
         h('input',{type:'checkbox',checked:selected.includes(key),onChange:event=>setSelected(event.target.checked?[...selected,key]:selected.filter(value=>value!==key))}),' '+label)))));
     const previewRows=rows.slice(0,25).map(row=>h('tr',{key:row.id},columns.map(([key])=>h('td',{key},row[key]??''))));
     const preview=h('div',{className:'erp-table-wrap'},h('table',{className:'erp-table'},
       h('caption',null,`Showing ${previewRows.length} of ${rows.length} records`),
-      h('thead',null,h('tr',null,columns.map(([key,label])=>h('th',{key,scope:'col'},label)))),
-      h('tbody',null,previewRows)));
+      h('thead',null,h('tr',null,columns.map(column=>sortHeader(column,sort,setSort)))),
+      h('tbody',null,previewRows.length?previewRows:h('tr',null,h('td',{colSpan:columns.length},'No records match these filters.')))));
     return h('div',{className:'erp-space'},
       title('Custom Reports','Use the workspace branch to filter results.',h('div',{className:'erp-actions'},btn('Save report',save,{disabled:!columns.length}),btn('Export CSV',csv,{disabled:!columns.length||!rows.length})),'Reports and Analysis'),
       message&&flash(message.text,message.error),
+      !valid&&flash('The end date must be on or after the start date.'),
       filters,columns.length>0&&preview);
   }
   const asPositive=value=>Number(value)||0;
@@ -613,6 +694,8 @@ export function makeERPComponents({React,Link,useLocation,useNavigate,useParams,
     const [status,setStatus]=useState('');
     const [account,setAccount]=useState('');
     const [scope,setScope]=useState('workspace');
+    const [from,setFrom]=useState('');
+    const [through,setThrough]=useState('');
     const [pagination,setPagination]=useState(1);
     const [sort,setSort]=useState(()=>feature.entity==='products'?['number',1]:['date',-1]);
     const [mode,setMode]=useState('');
@@ -633,32 +716,43 @@ export function makeERPComponents({React,Link,useLocation,useNavigate,useParams,
         navigate(location.pathname,{replace:true});
       }
     },[newParam,feature,location.pathname,navigate]);
-    useEffect(()=>{setPagination(1);},[query,status,account,scope,data.profile.branch_id]);
+    useEffect(()=>{setPagination(1);},[query,status,account,scope,from,through,sort,data.profile.branch_id]);
     useEffect(()=>{
       if(feature.report) return;
       const onKey=event=>{if(event.key==='F2'&&!mode){event.preventDefault();setSelected(null);setMode('form');}};
       document.addEventListener('keydown',onKey);return()=>document.removeEventListener('keydown',onKey);
     },[mode,feature]);
-    const branch=scope==='workspace'?data.profile.branch_id:scope;
+    const branch=scope==='workspace'?data.profile.branch_id||'all':scope;
     const columns=recordColumns(feature);
+    const dated=Boolean(feature.report&&!['stock','supersessions'].includes(feature.report));
+    const valid=!from||!through||from<=through;
     const rows=useMemo(()=>{
-      if(feature.report)return reportRows(data,feature.report,branch);
+      if(feature.report)return reportRows(data,feature.report,branch,from,through);
       return matchedRows(data,feature).map(row=>{
         const display=toRow(data,row,feature.entity);
         if(feature.entity==='products')return {...display,manufacturer:row.part_number||row.oem_number,classification:[row.category,row.vehicle_make].filter(Boolean).join(' / '),quantity:branch==='all'?Number(row.on_hand??row.available??0):knownStock(data,row.id,branch)};
         if(row.to_branch_id)return {...display,account:branchName(data,row.branch_id)+' → '+branchName(data,row.to_branch_id)};
         return display;
       });
-    },[data,feature,branch]);
-    const filtered=rows.filter(row=>(!recentSales||(row.date>=periodStart&&row.date<=periodEnd))&&(!query||Object.values(row).some(x=>typeof x!=='object'&&searchText(x).includes(searchText(query)))||searchText(`${row.record.sku||''} ${row.record.part_number||''} ${row.record.description_ar||''}`).includes(searchText(query)))&&(status?row.status===status:!isArchived(row.record))&&(!account||[row.record.customer_id,row.record.supplier_id].includes(account))&&(!itemParam||row.record.product_id===itemParam||row.record.items?.some(x=>x.product_id===itemParam))&&(branch==='all'||!row.branch_id||row.branch_id===branch));
-    filtered.sort((a,b)=>typeof a[sort[0]]==='number'&&typeof b[sort[0]]==='number'?(a[sort[0]]-b[sort[0]])*sort[1]:String(a[sort[0]]??'').localeCompare(String(b[sort[0]]??''),undefined,{numeric:true})*sort[1]);
+    },[data,feature,branch,from,through]);
+    const filtered=valid?sortRows(rows.filter(row=>{
+      const branchMatches=branch==='all'||row.branch_id===branch||
+        (!row.branch_id&&(!feature.report||['financial','supersessions'].includes(feature.report)));
+      const dateMatches=(!recentSales||withinDates(row.date,periodStart,periodEnd))&&
+        (!dated||feature.report==='financial'||withinDates(row.date,from,through));
+      const queryMatches=!query||Object.values(row).some(x=>typeof x!=='object'&&searchText(x).includes(searchText(query)))||
+        searchText(`${row.record.sku||''} ${row.record.part_number||''} ${row.record.description_ar||''}`).includes(searchText(query));
+      return branchMatches&&dateMatches&&queryMatches&&(status?row.status===status:!isArchived(row.record))&&
+        (!account||[row.record.customer_id,row.record.supplier_id].includes(account))&&
+        (!itemParam||row.record.product_id===itemParam||row.record.items?.some(x=>x.product_id===itemParam));
+    }),sort):[];
     const pages=Math.max(1,Math.ceil(filtered.length/20)),page=Math.min(pages,pagination);
     const record=feature.report?rows.find(x=>x.id===selected)?.record:find(data,feature.entity,selected);
     const close=()=>{setMode('');setSelected(null);setPrefillSource('');};
     const create=()=>{setSelected(null);setMode('form');};
-    const hasFilters=Boolean(query||status||account||scope!=='workspace'||recentSales);
+    const hasFilters=Boolean(query||status||account||scope!=='workspace'||recentSales||from||through);
     const clearFilters=()=>{
-      setQuery('');setStatus('');setAccount('');setScope('workspace');
+      setQuery('');setStatus('');setAccount('');setScope('workspace');setFrom('');setThrough('');
       if(recentSales){search.delete('period');navigate({pathname:location.pathname,search:search.toString()},{replace:true});}
     };
     const download=()=>downloadCSV(feature.key+'.csv',[columns.map(([,name])=>name),...filtered.map(row=>columns.map(([key])=>row[key]))]);
@@ -670,21 +764,26 @@ export function makeERPComponents({React,Link,useLocation,useNavigate,useParams,
     const sourceKey=({invoices:'sales-invoices',purchases:'purchase-orders',deliveries:'deliveries',journal:'journal-entries',customerPayments:'customer-receipt-vouchers',supplierPayments:'supplier-payment-vouchers',products:'items'})[destination];
     return h('div',{className:'erp-space erp-record-page'},
       title(feature.label,feature.report==='priorDeliveries'?`Calendar year ${Number(today().slice(0,4))-1} · Awaiting delivery or invoice · Requires client validation`:feature.proposed?'Proposed workflow · Requires client validation':recentSales?'Invoices from the last seven days.':undefined,
-        feature.report?h('div',{className:'erp-actions'},source&&link(source[1],routeFor(source[0])+'?new=1'),btn('Export CSV',download)):
+        feature.report?h('div',{className:'erp-actions'},
+          feature.report==='financial'&&link('Trial balance, P&L and balance sheet',routeFor('account-statements')),
+          feature.key==='inventory-report'&&link('Stock movements',routeFor('movement-report')),
+          source&&link(source[1],routeFor(source[0])+'?new=1'),btn('Export CSV',download,{disabled:!filtered.length})):
         primary('New entry',create,{title:'F2','aria-label':'New entry',className:'erp-button erp-primary erp-new-entry'}),feature.group),
       message&&flash(message,false),
+      !valid&&flash('The end date must be on or after the start date.'),
       stats&&panel(h('div',null,h('h2',null,'Filtered purchase statistics'),h('dl',{className:'erp-details'},
         [['Open purchase orders',stats.openOrders],['Fully received orders',stats.receivedOrders],['Outstanding lines',stats.openLines],['Outstanding order value',money(stats.outstandingValue,data.settings.currency)]].map(([label,value])=>
           h('div',{key:label},h('dt',null,label),h('dd',null,value)))))),
       h('section',{className:'erp-record-surface','aria-label':feature.label+' records'},
         h('div',{className:'erp-toolbar erp-record-filters'},
         h('label',{className:'erp-record-search'},h('input',{value:query,onChange:e=>setQuery(e.target.value),placeholder:'Search records…','aria-label':'Search records'})),
-        h('select',{value:scope,onChange:e=>setScope(e.target.value),'aria-label':'Filter records by branch'},h('option',{value:'workspace'},'Workspace branch'),h('option',{value:'all'},'All branches'),data.branches.filter(x=>!isArchived(x)).map(x=>h('option',{key:x.id,value:x.id},x.name)),h('option',{value:'IN-TRANSIT'},'In transit')),
+        h('select',{value:scope,onChange:e=>setScope(e.target.value),'aria-label':'Filter records by branch'},h('option',{value:'workspace'},'Workspace branch'),h('option',{value:'all'},'All branches'),data.branches.filter(x=>!isArchived(x)).map(x=>h('option',{key:x.id,value:x.id},x.name)),['stock','movements'].includes(feature.report)&&h('option',{value:'IN-TRANSIT'},'In transit')),
         h('select',{value:status,onChange:e=>setStatus(e.target.value),'aria-label':'Filter by status'},h('option',{value:''},'Active records'),[...new Set(rows.map(x=>x.status))].sort().map(x=>h('option',{key:x,value:x},x))),
         partyTable&&h('select',{value:account,onChange:e=>setAccount(e.target.value),'aria-label':'Filter by account'},h('option',{value:''},'All accounts'),data[partyTable].map(x=>h('option',{key:x.id,value:x.id},x.name))),
         hasFilters&&btn('Clear filters',clearFilters,{className:'erp-button erp-clear-filters'})),
+      dated&&h('div',{className:'erp-toolbar erp-report-dates'},dateField('From',from,setFrom,{max:through||undefined}),dateField('Through',through,setThrough,{min:from||undefined})),
       h('div',{className:'erp-table-wrap'},h('table',{className:'erp-table'},
-        h('thead',null,h('tr',null,columns.map(([key,label])=>h('th',{key,'aria-sort':sort[0]!==key?'none':sort[1]===1?'ascending':'descending'},btn(label+(sort[0]===key?(sort[1]===1?' ↑':' ↓'):''),()=>setSort([key,sort[0]===key?-sort[1]:1]),{className:'erp-sort'}))),!feature.report&&h('th',{scope:'col'},'Actions'))),
+        h('thead',null,h('tr',null,columns.map(column=>sortHeader(column,sort,setSort)),!feature.report&&h('th',{scope:'col'},'Actions'))),
         h('tbody',null,filtered.slice((page-1)*20,page*20).map(row=>{
           const display=row.number||row.name;
           const view=()=>{setSelected(row.id);setMode('detail');};
@@ -701,7 +800,7 @@ export function makeERPComponents({React,Link,useLocation,useNavigate,useParams,
             btn('View',view,{'aria-label':`View ${display}`}),canEdit(feature,row.record)&&btn('Edit',edit,{'aria-label':`Edit ${display}`}))));
           return h('tr',{key:row.id},cells);
         }),
-          !filtered.length&&h('tr',null,h('td',{colSpan:feature.report?6:7},feature.report?'No records match. Post a demo transaction to populate this report.':'No records match. Create a demo record or clear your filters.'))))),
+          !filtered.length&&h('tr',null,h('td',{colSpan:columns.length+(feature.report?0:1)},feature.report?'No records match these filters.':'No records match. Create a demo record or clear your filters.'))))),
       h('div',{className:'erp-toolbar erp-pagination'},h('span',null,`${filtered.length} ${filtered.length===1?'record':'records'}`),h('div',{className:'erp-actions'},btn('Previous',()=>setPagination(page-1),{disabled:page===1}),h('span',null,`Page ${page} of ${pages}`),btn('Next',()=>setPagination(page+1),{disabled:page===pages})))),
       mode==='form'&&h(RecordForm,{feature,state:data,record,sourceId:prefillSource,repository,onClose:close,onSaved:id=>{setSelected(id);setMode('detail');setMessage('Saved in this demo.');}}),
       mode==='detail'&&record&&!feature.report&&h(Detail,{feature,state:data,row:record,repository,close,edit:()=>setMode('form'),print:()=>setMode('print'),onChanged:text=>{close();setMessage(text);}}),
@@ -791,6 +890,7 @@ export function makeERPComponents({React,Link,useLocation,useNavigate,useParams,
     if(!feature)return h('div',{className:'erp-space'},title('Function unavailable','Choose a function from the workspace navigation.'),link('Return to Dashboard','/demo'));
     if(feature.special==='settings')return null;
     if(feature.special==='import')return h(ImportScreen);
+    if(feature.special==='statements')return h(StatementReports);
     return h(Records,{key,feature});
   }
   const titleFor=pathname=>{
