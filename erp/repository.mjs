@@ -1,4 +1,5 @@
 import {features, numberOf} from './catalog.mjs';
+import {normalizeDashboardLayout} from './workspace-navigation.mjs';
 
 export const STORAGE_KEY = 'albatra.erp.demo.v2';
 const id = () => globalThis.crypto.randomUUID();
@@ -638,6 +639,10 @@ export function createDemoRepository(original, imported, storage=globalThis.loca
     updateSettings:patch=>commit(s=>Object.assign(s.settings,patch)),
     reset:()=>commit(initial,true),
     profile:patch=>commit(s=>Object.assign(s.profile,patch)),
+    saveDashboard:(branch,layout)=>commit(s=>{
+      if(branch!=='all'&&!s.branches.some(row=>row.id===branch&&!isArchived(row))) fail('Choose an active shop.');
+      s.profile.dashboardLayouts={...s.profile.dashboardLayouts,[branch]:normalizeDashboardLayout(layout,branch==='all'?'owner':'shop')};
+    }),
     save:(feature,values,recordId)=>commit(s=>{
       const current=find(s,feature.entity,recordId);
       if(recordId&&!current) fail('Record no longer exists.');
@@ -722,8 +727,8 @@ export function dashboardSnapshot(state) {
   };
   for(const key of ['invoices','orders','quotations','purchases']) scoped[key]=state[key].filter(visible);
   const branchRows=branches.map(branch=>{
-    const invoices=state.invoices.filter(row=>row.branch_id===branch.id&&!['draft','cancelled'].includes(row.status));
-    const purchases=state.purchases.filter(row=>row.branch_id===branch.id&&!['draft','cancelled'].includes(row.status));
+    const invoices=state.invoices.filter(row=>row.branch_id===branch.id&&!['draft','cancelled','archived'].includes(row.status));
+    const purchases=state.purchases.filter(row=>row.branch_id===branch.id&&!['draft','cancelled','archived'].includes(row.status));
     return {
       id:branch.id,name:branch.name,
       stockedItems:products.filter(product=>knownStock(state,product.id,branch.id)>0).length,
