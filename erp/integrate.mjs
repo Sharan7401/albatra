@@ -10,7 +10,7 @@ function patch(before,after) {
   if (!code.includes(before) || code.indexOf(before)!==code.lastIndexOf(before)) throw new Error('Original integration point changed: '+before.slice(0,90));
   code=code.replace(before,after);
 }
-code='import {createWorkspaceStore as erpStore,makeERPComponents as erpComponents} from "/erp/app.mjs";\n'+code;
+code='import {createWorkspaceStore as erpStore,makeERPComponents as erpComponents} from "/erp/app.mjs";\nimport {sortRows as erpSortRows} from "/erp/reporting.mjs";\n'+code;
 const start=code.indexOf('function Mfe({children:e})');
 const end=code.indexOf('function Ml()',start);
 patch(code.slice(start,end), 'const erpDemoRepository=erpStore(Xj);function Mfe({children:e}){const t=_.useSyncExternalStore(erpDemoRepository.subscribe,erpDemoRepository.get),r=_.useMemo(()=>({data:t,repository:erpDemoRepository,...erpDemoRepository}),[t]);return o.jsx(nV.Provider,{value:r,children:e})}');
@@ -46,6 +46,15 @@ patch('const j=QM(x.expected_date);j&&(w[j]', 'const j=QM(x.received_date||x.ord
 patch('Illustrative sample data. Nothing here is saved or connected to a real company.','Demonstration data is saved in this browser.');
 patch('o.jsxs(ti,{to:"/login",className:"h-9 w-full rounded-lg','o.jsxs("a",{href:"/login",className:"h-9 w-full rounded-lg');
 patch('i=r?XU[`/${r}`]||"Demo":"Executive Dashboard"','i=erpUI.titleFor(n.pathname)||(r==="dashboard"?"Executive Dashboard":r?XU[`/${r}`]||"Demo":"Executive Dashboard")');
+const tableStart=code.indexOf('function tr({columns:');
+const tableEnd=code.indexOf('const I4=',tableStart);
+const table=code.slice(tableStart,tableEnd);
+const tableRows='const[m,v]=_.useState(1),w=t.length,y=Math.max(1,Math.ceil(w/a)),b=Math.min(m,y),x=(b-1)*a,j=t.slice(x,x+a)';
+const tableHeading='children:k.label},k.key))]})}),o.jsxs("tbody"';
+if(!table.includes(tableRows)||!table.includes(tableHeading)) throw new Error('Expected table sort integration points.');
+patch(table,table
+  .replace(tableRows,'const[m,v]=_.useState(1),[erpSort,setErpSort]=_.useState([]),erpDemo=/^\\/demo(?:\\/|$)/.test(window.location.pathname),erpRows=erpDemo?erpSortRows(t,erpSort):t,w=t.length,y=Math.max(1,Math.ceil(w/a)),b=Math.min(m,y),x=(b-1)*a,j=erpRows.slice(x,x+a)')
+  .replace(tableHeading,'scope:"col","aria-sort":erpSort[0]===k.key?(erpSort[1]===1?"ascending":"descending"):void 0,children:erpDemo&&k.label&&k.key!=="__actions"&&t.some(row=>Object.hasOwn(row,k.key))?o.jsx("button",{type:"button",className:"erp-sort",onClick:()=>{setErpSort(([key,dir])=>[k.key,key===k.key?-dir:1]);v(1)},children:k.label+(erpSort[0]===k.key?(erpSort[1]===1?" ↑":" ↓"):"")}):k.label},k.key))]})}),o.jsxs("tbody"'));
 patch('o.jsx(ti,{to:"/login",className:"h-8 px-3 rounded-lg border border-border text-[11px] font-semibold inline-flex items-center gap-1.5 text-foreground/80 hover:text-brand hover:border-brand/30 transition",children:"Sign in"})','o.jsx(erpUI.TopBar,{})');
 patch('children:o.jsx(Mfe,{children:o.jsx($k,{})})','children:o.jsx($k,{})');
 patch('className:"mt-1 text-sm text-muted-foreground max-w-2xl",children:t})]}),r&&o.jsx("div",{className:"flex flex-wrap items-center gap-2",children:r})]})}function Lfe',
