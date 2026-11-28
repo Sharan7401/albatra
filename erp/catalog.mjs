@@ -120,6 +120,7 @@ Object.assign(features,{
   accounts:{key:'accounts',label:'Chart of Accounts',group:'Finance',entity:'demoAccounts',master:true,fields:[field('code','Account code','text',true),name,field('account_type','Account type','Asset|Liability|Equity|Income|Expense',true),notes]},
   ledger:{key:'ledger',label:'General Ledger',group:'Finance',report:'journal'},
   financials:{key:'financials',label:'Financial Statements',group:'Finance',report:'financial'},
+  'account-statements':{key:'account-statements',label:'Account Statements',group:'Reports and Analysis',special:'statements'},
   drivers:master('drivers','Drivers','drivers',[name,branch,field('phone','Phone'),field('licence_expiry','Licence expiry','date'),notes],{group:'People'}),
   'bank-accounts':master('bank-accounts','Banks','bankAccounts',[name,field('bank_name','Bank','text',true),field('account_last_four','Account ending'),field('account_id','Ledger account','demoAccounts',true),notes],{group:'Banking'}),
   'employee-documents':master('employee-documents','Documents','employeeDocuments',[name,field('employee_id','Employee','demoUsers',true),field('issue_date','Issued','date'),field('expiry_date','Expires','date'),notes],{group:'Human Resources'}),
