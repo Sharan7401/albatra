@@ -61,6 +61,7 @@ const entrySources={
 const ordinaryColumns=[['number','Record'],['name','Name / description'],['account','Account / location'],['date','Date'],['status','Status'],['total','Total / qty']];
 const itemColumns=[['number','Item code'],['name','Item description'],['manufacturer','Manufacturer part #'],['classification','Category / brand'],['status','Status'],['quantity','On hand']];
 function recordColumns(feature) {
+  if(feature.report==='sales')return [['number','Invoice'],['account','Customer'],['branch','Branch'],['channel','Sales channel'],['salesperson','Salesperson'],['date','Invoice date'],['status','Status'],['total','Invoiced amount']];
   if(feature.key==='activity-logs')return [['number','Record'],['actor','Actor'],['account','Branch'],['date','Timestamp'],['status','Action']];
   if(feature.entity==='products')return itemColumns;
   if(feature.report==='stock'||feature.report==='movements')return [['number','Reference'],['name','Item'],['account','Branch'],['date','Date'],['status','Status'],['total','Quantity']];
@@ -587,7 +588,15 @@ export function makeERPComponents({React,Link,useLocation,useNavigate,useParams,
         }));
       }
       case 'supersessions':return view(state.products.filter(x=>x.supersede_id||x.supersede_number),'products').map(x=>({...x,total:numberOf(find(state,'products',x.record.supersede_id))||x.record.supersede_number,status:'Superseded'}));
-      case 'sales':return priced(invoices,'invoices');
+      case 'sales': {
+        const ordersById=new Map(state.orders.map(order=>[order.id,order]));
+        return priced(invoices,'invoices').map(row=>{
+          const order=ordersById.get(row.record.order_id);
+          const isPOS=row.record.sales_channel==='pos'||(order?.customer_name==='Walk-in customer'&&Boolean(order.salesperson));
+          return {...row,branch:branchName(state,row.branch_id),channel:isPOS?'POS':'Sales',
+            salesperson:row.record.salesperson||order?.salesperson||''};
+        });
+      }
       case 'purchases':return priced(purchases,'purchases');
       case 'receivables':return view(invoices.filter(x=>invoiceBalance(x)>0),'invoices').map(x=>({...x,total:invoiceBalance(x.record)}));
       case 'payables':return view(purchases.filter(x=>purchaseBalance(x)>0),'purchases').map(x=>({...x,total:purchaseBalance(x.record)}));
@@ -692,6 +701,7 @@ export function makeERPComponents({React,Link,useLocation,useNavigate,useParams,
     const navigate=useNavigate();
     const [query,setQuery]=useState('');
     const [status,setStatus]=useState('');
+    const [channel,setChannel]=useState('');
     const [account,setAccount]=useState('');
     const [scope,setScope]=useState('workspace');
     const [from,setFrom]=useState('');
@@ -708,15 +718,16 @@ export function makeERPComponents({React,Link,useLocation,useNavigate,useParams,
     const periodEnd=today();
     const periodStart=recentSales?new Date(Date.parse(periodEnd)-6*86400000).toISOString().slice(0,10):'';
     const detailParam=search.get('record');
+    const salesReport=feature.report==='sales';
     useEffect(()=>{if(detailParam){setSelected(detailParam);setMode('detail');}},[detailParam]);
     const newParam=search.get('new');
+    const sourceParam=search.get('source')||'';
     useEffect(()=>{
       if(newParam==='1'&&!feature.report){
-        setSelected(null);setPrefillSource(search.get('source')||'');setMode('form');
-        navigate(location.pathname,{replace:true});
+        setSelected(null);setPrefillSource(sourceParam);setMode('form');
       }
-    },[newParam,feature,location.pathname,navigate]);
-    useEffect(()=>{setPagination(1);},[query,status,account,scope,from,through,sort,data.profile.branch_id]);
+    },[location.key,newParam,sourceParam,feature.report]);
+    useEffect(()=>{setPagination(1);},[query,status,channel,account,scope,from,through,sort,data.profile.branch_id]);
     useEffect(()=>{
       if(feature.report) return;
       const onKey=event=>{if(event.key==='F2'&&!mode){event.preventDefault();setSelected(null);setMode('form');}};
@@ -742,17 +753,23 @@ export function makeERPComponents({React,Link,useLocation,useNavigate,useParams,
         (!dated||feature.report==='financial'||withinDates(row.date,from,through));
       const queryMatches=!query||Object.values(row).some(x=>typeof x!=='object'&&searchText(x).includes(searchText(query)))||
         searchText(`${row.record.sku||''} ${row.record.part_number||''} ${row.record.description_ar||''}`).includes(searchText(query));
-      return branchMatches&&dateMatches&&queryMatches&&(status?row.status===status:!isArchived(row.record))&&
+      return branchMatches&&dateMatches&&queryMatches&&(!channel||row.channel===channel)&&(status?row.status===status:!isArchived(row.record))&&
         (!account||[row.record.customer_id,row.record.supplier_id].includes(account))&&
         (!itemParam||row.record.product_id===itemParam||row.record.items?.some(x=>x.product_id===itemParam));
     }),sort):[];
     const pages=Math.max(1,Math.ceil(filtered.length/20)),page=Math.min(pages,pagination);
     const record=feature.report?rows.find(x=>x.id===selected)?.record:find(data,feature.entity,selected);
-    const close=()=>{setMode('');setSelected(null);setPrefillSource('');};
+    const close=()=>{
+      setMode('');setSelected(null);setPrefillSource('');
+      if(newParam==='1'){
+        search.delete('new');search.delete('source');
+        navigate({pathname:location.pathname,search:search.toString()},{replace:true});
+      }
+    };
     const create=()=>{setSelected(null);setMode('form');};
-    const hasFilters=Boolean(query||status||account||scope!=='workspace'||recentSales||from||through);
+    const hasFilters=Boolean(query||status||channel||account||scope!=='workspace'||recentSales||from||through);
     const clearFilters=()=>{
-      setQuery('');setStatus('');setAccount('');setScope('workspace');setFrom('');setThrough('');
+      setQuery('');setStatus('');setChannel('');setAccount('');setScope('workspace');setFrom('');setThrough('');
       if(recentSales){search.delete('period');navigate({pathname:location.pathname,search:search.toString()},{replace:true});}
     };
     const download=()=>downloadCSV(feature.key+'.csv',[columns.map(([,name])=>name),...filtered.map(row=>columns.map(([key])=>row[key]))]);
@@ -760,6 +777,10 @@ export function makeERPComponents({React,Link,useLocation,useNavigate,useParams,
     const destination=rows.find(x=>x.id===selected)?.entity;
     const source=entrySources[feature.report];
     const stats=feature.purchaseStatistics&&purchaseStatistics(filtered.map(row=>row.record));
+    const salesTotals=salesReport&&filtered.reduce((total,row)=>({
+      invoiced:total.invoiced+Math.round(Number(row.total||0)*100),
+      open:total.open+Math.round(invoiceBalance(row.record)*100),
+    }),{invoiced:0,open:0});
     const linkedInvoice=feature.report==='invoicedDeliveries'&&find(data,'invoices',record?.invoice_id);
     const sourceKey=({invoices:'sales-invoices',purchases:'purchase-orders',deliveries:'deliveries',journal:'journal-entries',customerPayments:'customer-receipt-vouchers',supplierPayments:'supplier-payment-vouchers',products:'items'})[destination];
     return h('div',{className:'erp-space erp-record-page'},
@@ -771,6 +792,10 @@ export function makeERPComponents({React,Link,useLocation,useNavigate,useParams,
         primary('New entry',create,{title:'F2','aria-label':'New entry',className:'erp-button erp-primary erp-new-entry'}),feature.group),
       message&&flash(message,false),
       !valid&&flash('The end date must be on or after the start date.'),
+      salesTotals&&panel(h('div',null,h('h2',null,'Filtered sales totals'),h('dl',{className:'erp-details'},
+        [['Invoices',filtered.length],['Invoiced amount',money(salesTotals.invoiced/100,data.settings.currency)],
+          ['Outstanding balance',money(salesTotals.open/100,data.settings.currency)]].map(([label,value])=>
+          h('div',{key:label},h('dt',null,label),h('dd',null,value)))))),
       stats&&panel(h('div',null,h('h2',null,'Filtered purchase statistics'),h('dl',{className:'erp-details'},
         [['Open purchase orders',stats.openOrders],['Fully received orders',stats.receivedOrders],['Outstanding lines',stats.openLines],['Outstanding order value',money(stats.outstandingValue,data.settings.currency)]].map(([label,value])=>
           h('div',{key:label},h('dt',null,label),h('dd',null,value)))))),
@@ -779,6 +804,8 @@ export function makeERPComponents({React,Link,useLocation,useNavigate,useParams,
         h('label',{className:'erp-record-search'},h('input',{value:query,onChange:e=>setQuery(e.target.value),placeholder:'Search records…','aria-label':'Search records'})),
         h('select',{value:scope,onChange:e=>setScope(e.target.value),'aria-label':'Filter records by branch'},h('option',{value:'workspace'},'Workspace branch'),h('option',{value:'all'},'All branches'),data.branches.filter(x=>!isArchived(x)).map(x=>h('option',{key:x.id,value:x.id},x.name)),['stock','movements'].includes(feature.report)&&h('option',{value:'IN-TRANSIT'},'In transit')),
         h('select',{value:status,onChange:e=>setStatus(e.target.value),'aria-label':'Filter by status'},h('option',{value:''},'Active records'),[...new Set(rows.map(x=>x.status))].sort().map(x=>h('option',{key:x,value:x},x))),
+        salesReport&&h('select',{value:channel,onChange:e=>setChannel(e.target.value),'aria-label':'Filter by sales channel'},
+          h('option',{value:''},'All sales channels'),h('option',null,'Sales'),h('option',null,'POS')),
         partyTable&&h('select',{value:account,onChange:e=>setAccount(e.target.value),'aria-label':'Filter by account'},h('option',{value:''},'All accounts'),data[partyTable].map(x=>h('option',{key:x.id,value:x.id},x.name))),
         hasFilters&&btn('Clear filters',clearFilters,{className:'erp-button erp-clear-filters'})),
       dated&&h('div',{className:'erp-toolbar erp-report-dates'},dateField('From',from,setFrom,{max:through||undefined}),dateField('Through',through,setThrough,{min:from||undefined})),

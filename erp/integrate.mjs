@@ -10,7 +10,7 @@ function patch(before,after) {
   if (!code.includes(before) || code.indexOf(before)!==code.lastIndexOf(before)) throw new Error('Original integration point changed: '+before.slice(0,90));
   code=code.replace(before,after);
 }
-code='import {createWorkspaceStore as erpStore,makeERPComponents as erpComponents} from "/erp/app.mjs";\nimport {sortRows as erpSortRows} from "/erp/reporting.mjs";\n'+code;
+code='import {createWorkspaceStore as erpStore,makeERPComponents as erpComponents} from "/erp/app.mjs";\nimport {sortRows as erpSortRows} from "/erp/reporting.mjs";\nimport {knownStock as erpStock,isArchived as erpArchived} from "/erp/repository.mjs";\n'+code;
 const start=code.indexOf('function Mfe({children:e})');
 const end=code.indexOf('function Ml()',start);
 patch(code.slice(start,end), 'const erpDemoRepository=erpStore(Xj);function Mfe({children:e}){const t=_.useSyncExternalStore(erpDemoRepository.subscribe,erpDemoRepository.get),r=_.useMemo(()=>({data:t,repository:erpDemoRepository,...erpDemoRepository}),[t]);return o.jsx(nV.Provider,{value:r,children:e})}');
@@ -88,6 +88,25 @@ patch('function JPe(){var L,$;const{data:e,add:t,update:n}=Ml()','function JPe()
 const posStart=code.indexOf('I=()=>{const M=r.trim();');
 const posEnd=code.indexOf(';return o.jsxs',posStart);
 patch(code.slice(posStart,posEnd),'I=()=>{try{const lines=d.map(x=>({product_id:x.product_id,name:x.name,sku:x.sku,quantity:x.quantity,unit_price:x.price,total:be(x.price*x.quantity)}));const result=erpRepository.pos({seller:r,branch:a,lines,method:p,tendered:Number(v)});b(result);h([]);w("");j("")}catch(error){j(error.message)}}');
+const posFunctionStart=code.indexOf('function JPe(){');
+const posFunctionEnd=code.indexOf('function ',posFunctionStart+12);
+const posFunction=code.slice(posFunctionStart,posFunctionEnd);
+let demoPOS=posFunction;
+function patchPOS(before,after) {
+  if (!demoPOS.includes(before) || demoPOS.indexOf(before)!==demoPOS.lastIndexOf(before)) throw new Error('POS integration point changed: '+before);
+  demoPOS=demoPOS.replace(before,()=>after);
+}
+patchPOS('e.branches[0]', 'e.branches.find(branch=>branch.id===e.profile.branch_id&&!erpArchived(branch))||e.branches.find(branch=>!erpArchived(branch))');
+patchPOS('O=e.products.filter(M=>M.status!=="archived")','O=e.products.filter(M=>!erpArchived(M)).map(M=>({...M,available:erpStock(e,M.id,a)}))');
+patchPOS('${q.name} ${q.sku}', '${q.name} ${q.sku} ${q.barcode||""} ${q.part_number||""}');
+patchPOS('String(V.sku||"").toLowerCase()===U','[V.sku,V.barcode,V.part_number].some(value=>String(value||"").toLowerCase()===U)');
+patchPOS('No sample part matches that SKU.','No part matches that barcode, SKU, or part number.');
+patchPOS('const U=d.find(q=>q.product_id===M.id);h(U?', 'const U=d.find(q=>q.product_id===M.id);if((U?.quantity||0)+1>M.available){j("The cart already contains the available stock at this branch.");return}h(U?');
+patchPOS('onChange:M=>s(M.target.value)', 'onChange:M=>{s(M.target.value);j("")},"aria-label":"POS branch"');
+patchPOS('children:e.branches.map','children:e.branches.filter(branch=>!erpArchived(branch)).map');
+patchPOS('}),o.jsx("button",{onClick:()=>b(null)', '}),o.jsx(ti,{to:"/demo/sales-invoices?record="+encodeURIComponent(y.invoiceId),className:"erp-button",children:"Open invoice "+y.invoiceNumber}),o.jsx("button",{onClick:()=>b(null)');
+patchPOS('value:v,onChange:M=>w(M.target.value),placeholder:`Cash received (${k.total})`', 'value:v,onChange:M=>w(M.target.value),"aria-label":p==="cash"?"Cash received":"Card amount",placeholder:`${p==="cash"?"Cash received":"Card amount"} (${k.total})`');
+patch(posFunction,demoPOS);
 patch('Opens the dashboard instantly — no account needed.','Open the isolated demo workspace.');
 patch('if(!Kde()){window.location.href="/demo";return}y(Yj,p)','window.location.href="/demo/login"');
 patch('function DOe(){return','const erpUI=erpComponents({React:_,Link:ti,useLocation:ai,useNavigate:Bu,useParams:()=>({feature:ai().pathname.split("/").filter(Boolean).at(-1)}),useDemo:Ml,LoginBrand:Poe,Icons:Ife});function DOe(){if(/^\\/demo(?:\\/|$)/.test(window.location.pathname))return o.jsx(uX,{children:o.jsx(kF,{children:o.jsx(Ze,{path:"/demo/*",element:o.jsx(e2e,{})})})});return');

@@ -699,7 +699,7 @@ export function createDemoRepository(original, imported, storage=globalThis.loca
       const paid=method==='credit'?0:money(Math.min(tendered||total,total));
       const orderNumber=allocate(s,'orders'),invoiceNumber=allocate(s,'invoices');
       const order={id:id(),order_number:orderNumber,branch_id:branch,salesperson:seller,customer_name:'Walk-in customer',order_date:today(),items:lines,total,status:'completed',amount_paid:paid,payment_status:paid===total?'paid':paid?'partial':'unpaid'};
-      const row=linkNames(s,{id:id(),invoice_number:invoiceNumber,order_id:order.id,branch_id:branch,customer_name:order.customer_name,invoice_date:today(),date:today(),items:lines,total,status:order.payment_status,amount_paid:paid,balance:money(total-paid)});
+      const row=linkNames(s,{id:id(),invoice_number:invoiceNumber,order_id:order.id,branch_id:branch,customer_name:order.customer_name,salesperson:seller,sales_channel:'pos',payment_method:method,invoice_date:today(),date:today(),items:lines,total,status:order.payment_status,amount_paid:paid,balance:money(total-paid)});
       move(s,row,lines,branch,-1,'POS sale');
       order.invoice_id=row.id;
       add(s,'orders',order);add(s,'invoices',row);
@@ -707,7 +707,7 @@ export function createDemoRepository(original, imported, storage=globalThis.loca
       journal(s,row,'invoice',total,'POS invoice');
       if(paid) journal(s,row,'customerPayment',paid,'POS receipt');
       audit(s,feature,row,'POS checkout');
-      return {orderNumber,invoiceNumber,seller,total,paid,change:money(Math.max(0,(tendered||total)-total)),branch:row.branch_name};
+      return {orderNumber,invoiceNumber,invoiceId:row.id,seller,total,paid,change:method==='credit'?0:money(Math.max(0,(tendered||total)-total)),branch:row.branch_name};
     }),
   };
   return api;
