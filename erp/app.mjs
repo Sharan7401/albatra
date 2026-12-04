@@ -1,5 +1,5 @@
 import {features,numberOf,oracleMenu} from './catalog.mjs';
-import {canArchive,canEdit,createDemoRepository,dashboardSnapshot,find,isArchived,historicalPrice,invoiceBalance,knownStock,permittedActions,purchaseBalance,purchaseLineProgress,purchaseStatistics,pendingDeliveriesForYear,stockReceiptCosts,today} from './repository.mjs';
+import {activePOSShift,allowedPOSSalespeople,canArchive,canEdit,createDemoRepository,dashboardSnapshot,find,isArchived,historicalPrice,invoiceBalance,knownStock,permittedActions,posShiftTotals,purchaseBalance,purchaseLineProgress,purchaseStatistics,pendingDeliveriesForYear,stockReceiptCosts,today} from './repository.mjs';
 import {downloadCSV,mappingFields,previewWorkbook,readWorkbook,sheetHeaders} from './import.mjs';
 import clientSheets from './client-catalogue.mjs';
 import {dashboardPreferences,dashboardPresets,dashboardWidgets,linkedWorkspaces,normalizeDashboardLayout,workspaceMenu} from './workspace-navigation.mjs';
@@ -13,6 +13,13 @@ const money = (value,currency='QAR') => new Intl.NumberFormat('en-QA',{style:'cu
 const branchName = (state,id)=>id==='IN-TRANSIT'?'In transit':find(state,'branches',id)?.name || id || '—';
 const labelOf = (row,entity)=>entity==='products'?`${row.sku} · ${row.name}`:numberOf(row)===row.name?row.name:`${numberOf(row)}${row.customer_name||row.supplier_name||row.name?` · ${row.customer_name||row.supplier_name||row.name}`:''}`;
 const entityDate = (row)=>row.date || row.invoice_date || row.order_date || row.quote_date || '';
+function salesMonthRange(month) {
+  if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(month))return ['',''];
+  const start=month+'-01';
+  const end=new Date(start+'T00:00:00Z');
+  end.setUTCMonth(end.getUTCMonth()+1,0);
+  return [start,end.toISOString().slice(0,10)];
+}
 const searchText = value=>String(value??'').toLowerCase().trim();
 const aliases={customers:'customer-master',suppliers:'supplier-master',branches:'branch-master'};
 const workspaceLabels=new Map(workspaceMenu.map(entry=>[entry.key,entry]));
@@ -275,7 +282,109 @@ export function makeERPComponents({React,Link,useLocation,useNavigate,useParams,
           h('label',{className:'erp-field'},'Dashboard to customize',
             h('select',{value:branch,onChange:event=>change({branch_id:event.target.value})},h('option',{value:'all'},'All branches'),
               data.branches.filter(row=>!isArchived(row)).map(row=>h('option',{key:row.id,value:row.id},row.name))))))),
-      h(DashboardEditor,{key:branch,branch}));
+      h(DashboardEditor,{key:branch,branch}),
+      h(POSPermissions));
+  }
+
+  function POSPermissions() {
+    const {data,repository}=useDemo();
+    const [message,setMessage]=useState(null);
+    const canManage=data.profile.role==='demo-admin';
+    const people=data.demoUsers.filter(user=>!isArchived(user));
+    return panel(h('div',{className:'erp-space'},
+      h('h2',null,'POS salesperson access'),
+      h('p',null,canManage?'Add salespeople in Employees, then grant access here. An assigned home branch limits where the salesperson can open a shift.':'Use the Demo Administrator profile to change POS access.'),
+      link('Manage employees',routeFor('users')),
+      message&&flash(message.text,message.error),
+      people.map(user=>h('label',{key:user.id,className:'erp-field'},
+        h('span',null,user.name+' · '+(user.branch_id?branchName(data,user.branch_id):'All branches')),
+        h('select',{'aria-label':`POS access for ${user.name}`,value:user.pos_enabled?'allowed':'denied',disabled:!canManage,
+          onChange:event=>{
+            try {
+              repository.setPOSPermission(user.id,event.target.value==='allowed');
+              setMessage({text:'POS access saved.',error:false});
+            } catch(error) {setMessage({text:error.message,error:true});}
+          }},h('option',{value:'denied'},'No POS access'),h('option',{value:'allowed'},'POS allowed'))))));
+  }
+
+  function POSShiftGate({Terminal}) {
+    const {data,repository}=useDemo();
+    const shift=activePOSShift(data);
+    const branches=data.branches.filter(branch=>!isArchived(branch));
+    const [branch,setBranch]=useState(()=>branches.find(shop=>shop.id===data.profile.branch_id)?.id||branches[0]?.id||'');
+    const [seller,setSeller]=useState('');
+    const [opening,setOpening]=useState('0');
+    const [closing,setClosing]=useState(false);
+    const [counted,setCounted]=useState('');
+    const [cartSize,setCartSize]=useState(0);
+    const [error,setError]=useState('');
+    const currency=data.settings.currency;
+    const people=allowedPOSSalespeople(data,branch);
+    const fmt=value=>money(value,currency);
+    const timestamp=value=>new Date(value).toLocaleString();
+    const open=event=>{
+      event.preventDefault();
+      try {
+        repository.openPOSShift({userId:seller,branch,openingCash:opening});
+        setOpening('0');setError('');
+      } catch(err) {setError(err.message);}
+    };
+    const close=event=>{
+      event.preventDefault();
+      try {
+        repository.closePOSShift({shiftId:shift.id,countedCash:counted});
+        setClosing(false);setCounted('');setSeller('');setCartSize(0);setError('');
+      } catch(err) {setError(err.message);}
+    };
+    const reportLink=userId=>routeFor('sales-report')+'?period=month&channel=POS'+(userId?'&salesperson='+encodeURIComponent(userId):'');
+    const history=data.posShifts.filter(entry=>entry.closed_at);
+    if(shift) {
+      const totals=posShiftTotals(data,shift);
+      return h('div',{className:'erp-space'},
+        panel(h('div',{className:'erp-space'},
+          h('h2',null,'Open POS shift'),
+          h('p',null,`${shift.salesperson} · ${shift.branch_name}`),
+          h('p',null,`Logged in ${timestamp(shift.opened_at)} · Opening cash ${fmt(shift.opening_cash)} · Expected cash ${fmt(totals.expected_cash)}`),
+          h('div',{className:'erp-actions'},
+            link('My sales this month',reportLink(shift.salesperson_id)),
+            btn('Log out of POS',()=>{setClosing(true);setError('');},{disabled:closing})),
+          closing&&h('form',{className:'erp-space',onSubmit:close},
+            h('p',null,`Expected drawer cash is ${fmt(totals.expected_cash)}.`),
+            cartSize>0&&h('p',null,'Closing the shift discards the unposted cart.'),
+            h('label',{className:'erp-field'},'Counted closing cash (optional)',
+              h('input',{type:'number',min:'0',step:'0.01',value:counted,onChange:event=>setCounted(event.target.value)})),
+            h('div',{className:'erp-actions'},btn('Continue shift',()=>setClosing(false)),
+              h('button',{type:'submit',className:'erp-button erp-primary'},'Close shift'))),
+          flash(error))),
+        h(Terminal,{key:shift.id,shift,onCartChange:setCartSize}));
+    }
+    return h('div',{className:'erp-space erp-preferences'},
+      title('Point of Sale','Log in to a demo shift before ringing up sales.',link('Monthly salesperson sales',reportLink()),'Sales'),
+      panel(h('form',{className:'erp-space',onSubmit:open},
+        h('h2',null,'POS login'),
+        h('label',{className:'erp-field'},'POS branch',
+          h('select',{value:branch,onChange:event=>{setBranch(event.target.value);setSeller('');}},
+            branches.map(shop=>h('option',{value:shop.id,key:shop.id},shop.name)))),
+        h('label',{className:'erp-field'},'Salesperson',
+          h('select',{value:seller,onChange:event=>setSeller(event.target.value),required:true},
+            h('option',{value:''},'Select a salesperson'),people.map(user=>h('option',{value:user.id,key:user.id},user.name)))),
+        h('label',{className:'erp-field'},'Opening cash',
+          h('input',{type:'number',required:true,min:'0',step:'0.01',value:opening,onChange:event=>setOpening(event.target.value)})),
+        !people.length&&h('p',null,'Grant POS access for this branch in App Settings.'),
+        h('div',{className:'erp-actions'},
+          h('button',{type:'submit',className:'erp-button erp-primary',disabled:!seller},'Log in to POS'),
+          link('Manage POS access',routeFor('app-settings'))),
+        flash(error))),
+      history.length>0&&panel(h('div',{className:'erp-space'},
+        h('h2',null,'Closed shifts'),
+        h('div',{className:'erp-table-wrap'},h('table',{className:'erp-table'},
+          h('thead',null,h('tr',null,['Salesperson','Branch','Login','Logout','Opening cash','Sales','Expected cash','Counted cash','Cash difference'].map(label=>
+            h('th',{key:label,scope:'col'},label)))),
+          h('tbody',null,history.map(entry=>h('tr',{key:entry.id},
+            [entry.salesperson,entry.branch_name,timestamp(entry.opened_at),timestamp(entry.closed_at),fmt(entry.opening_cash),
+              `${entry.sales} · ${fmt(entry.invoiced)}`,fmt(entry.expected_cash),
+              entry.counted_cash===null?'—':fmt(entry.counted_cash),entry.cash_difference===null?'—':fmt(entry.cash_difference)]
+              .map((value,index)=>h('td',{key:index},value))))))))));
   }
 
   function DashboardEditor({branch}) {
@@ -592,11 +701,18 @@ export function makeERPComponents({React,Link,useLocation,useNavigate,useParams,
       case 'supersessions':return view(state.products.filter(x=>x.supersede_id||x.supersede_number),'products').map(x=>({...x,total:numberOf(find(state,'products',x.record.supersede_id))||x.record.supersede_number,status:'Superseded'}));
       case 'sales': {
         const ordersById=new Map(state.orders.map(order=>[order.id,order]));
+        const employeeByName=new Map();
+        for(const employee of state.demoUsers) {
+          const name=searchText(employee.name);
+          employeeByName.set(name,employeeByName.has(name)?null:employee.id);
+        }
         return priced(invoices,'invoices').map(row=>{
           const order=ordersById.get(row.record.order_id);
           const isPOS=row.record.sales_channel==='pos'||(order?.customer_name==='Walk-in customer'&&Boolean(order.salesperson));
-          return {...row,branch:branchName(state,row.branch_id),channel:isPOS?'POS':'Sales',
-            salesperson:row.record.salesperson||order?.salesperson||''};
+          const salesperson=row.record.salesperson||order?.salesperson||'';
+          const salespersonId=row.record.salesperson_id||order?.salesperson_id||
+            (salesperson&&(employeeByName.get(searchText(salesperson))||'name:'+searchText(salesperson)));
+          return {...row,branch:branchName(state,row.branch_id),channel:isPOS?'POS':'Sales',salesperson,salespersonId};
         });
       }
       case 'purchases':return priced(purchases,'purchases');
@@ -701,26 +817,28 @@ export function makeERPComponents({React,Link,useLocation,useNavigate,useParams,
     const {data,repository}=useDemo();
     const location=useLocation();
     const navigate=useNavigate();
+    const search=new URLSearchParams(location.search);
+    const salesReport=feature.report==='sales';
+    const [initialFrom,initialThrough]=salesReport&&search.get('period')==='month'?salesMonthRange(today().slice(0,7)):['',''];
     const [query,setQuery]=useState('');
     const [status,setStatus]=useState('');
-    const [channel,setChannel]=useState('');
+    const [channel,setChannel]=useState(()=>salesReport&&search.get('channel')==='POS'?'POS':'');
+    const [salesperson,setSalesperson]=useState(()=>salesReport?search.get('salesperson')||'':'');
     const [account,setAccount]=useState('');
     const [scope,setScope]=useState('workspace');
-    const [from,setFrom]=useState('');
-    const [through,setThrough]=useState('');
+    const [from,setFrom]=useState(initialFrom);
+    const [through,setThrough]=useState(initialThrough);
     const [pagination,setPagination]=useState(1);
     const [sort,setSort]=useState(()=>feature.entity==='products'?['number',1]:['date',-1]);
     const [mode,setMode]=useState('');
     const [selected,setSelected]=useState(null);
     const [prefillSource,setPrefillSource]=useState('');
     const [message,setMessage]=useState('');
-    const search=new URLSearchParams(location.search);
     const itemParam=search.get('item');
     const recentSales=feature.report==='sales'&&search.get('period')==='7';
     const periodEnd=today();
     const periodStart=recentSales?new Date(Date.parse(periodEnd)-6*86400000).toISOString().slice(0,10):'';
     const detailParam=search.get('record');
-    const salesReport=feature.report==='sales';
     const pooledBankReport=feature.report==='banks'&&!bankLedgerAccounts(data).size;
     useEffect(()=>{if(detailParam){setSelected(detailParam);setMode('detail');}},[detailParam]);
     const newParam=search.get('new');
@@ -730,7 +848,7 @@ export function makeERPComponents({React,Link,useLocation,useNavigate,useParams,
         setSelected(null);setPrefillSource(sourceParam);setMode('form');
       }
     },[location.key,newParam,sourceParam,feature.report]);
-    useEffect(()=>{setPagination(1);},[query,status,channel,account,scope,from,through,sort,data.profile.branch_id]);
+    useEffect(()=>{setPagination(1);},[query,status,channel,salesperson,account,scope,from,through,sort,data.profile.branch_id]);
     useEffect(()=>{
       if(feature.report) return;
       const onKey=event=>{if(event.key==='F2'&&!mode){event.preventDefault();setSelected(null);setMode('form');}};
@@ -756,7 +874,7 @@ export function makeERPComponents({React,Link,useLocation,useNavigate,useParams,
         (!dated||feature.report==='financial'||withinDates(row.date,from,through));
       const queryMatches=!query||Object.values(row).some(x=>typeof x!=='object'&&searchText(x).includes(searchText(query)))||
         searchText(`${row.record.sku||''} ${row.record.part_number||''} ${row.record.description_ar||''}`).includes(searchText(query));
-      return branchMatches&&dateMatches&&queryMatches&&(!channel||row.channel===channel)&&(status?row.status===status:!isArchived(row.record))&&
+      return branchMatches&&dateMatches&&queryMatches&&(!channel||row.channel===channel)&&(!salesperson||row.salespersonId===salesperson)&&(status?row.status===status:!isArchived(row.record))&&
         (!account||[row.record.customer_id,row.record.supplier_id].includes(account))&&
         (!itemParam||row.record.product_id===itemParam||row.record.items?.some(x=>x.product_id===itemParam));
     }),sort):[];
@@ -770,10 +888,22 @@ export function makeERPComponents({React,Link,useLocation,useNavigate,useParams,
       }
     };
     const create=()=>{setSelected(null);setMode('form');};
-    const hasFilters=Boolean(query||status||channel||account||scope!=='workspace'||recentSales||from||through);
+    const hasFilters=Boolean(query||status||channel||salesperson||account||scope!=='workspace'||recentSales||from||through);
     const clearFilters=()=>{
-      setQuery('');setStatus('');setChannel('');setAccount('');setScope('workspace');setFrom('');setThrough('');
-      if(recentSales){search.delete('period');navigate({pathname:location.pathname,search:search.toString()},{replace:true});}
+      setQuery('');setStatus('');setChannel('');setSalesperson('');setAccount('');setScope('workspace');setFrom('');setThrough('');
+      if(salesReport&&['period','channel','salesperson'].some(key=>search.has(key))){
+        for(const key of ['period','channel','salesperson'])search.delete(key);
+        navigate({pathname:location.pathname,search:search.toString()},{replace:true});
+      }
+    };
+    const salespeople=salesReport?new Map([
+      ...data.demoUsers.filter(user=>user.pos_enabled||user.id===salesperson).map(user=>[user.id,user.name]),
+      ...rows.filter(row=>row.salespersonId).map(row=>[row.salespersonId,row.salesperson]),
+    ]):null;
+    const salesMonth=salesReport&&from.endsWith('-01')&&salesMonthRange(from.slice(0,7))[1]===through?from.slice(0,7):'';
+    const changeSalesMonth=value=>{
+      const [start,end]=value?salesMonthRange(value):['',''];
+      setFrom(start);setThrough(end);
     };
     const download=()=>downloadCSV(feature.key+'.csv',[columns.map(([,name])=>name),...filtered.map(row=>columns.map(([key])=>row[key]))]);
     const partyTable=['customerHistory','customerStatement'].includes(feature.report)?'customers':feature.report==='supplierHistory'?'suppliers':null;
@@ -809,9 +939,13 @@ export function makeERPComponents({React,Link,useLocation,useNavigate,useParams,
         h('select',{value:status,onChange:e=>setStatus(e.target.value),'aria-label':'Filter by status'},h('option',{value:''},'Active records'),[...new Set(rows.map(x=>x.status))].sort().map(x=>h('option',{key:x,value:x},x))),
         salesReport&&h('select',{value:channel,onChange:e=>setChannel(e.target.value),'aria-label':'Filter by sales channel'},
           h('option',{value:''},'All sales channels'),h('option',null,'Sales'),h('option',null,'POS')),
+        salesReport&&h('select',{value:salesperson,onChange:e=>setSalesperson(e.target.value),'aria-label':'Filter by salesperson'},
+          h('option',{value:''},'All salespeople'),[...salespeople].map(([id,name])=>h('option',{key:id,value:id},name))),
         partyTable&&h('select',{value:account,onChange:e=>setAccount(e.target.value),'aria-label':'Filter by account'},h('option',{value:''},'All accounts'),data[partyTable].map(x=>h('option',{key:x.id,value:x.id},x.name))),
         hasFilters&&btn('Clear filters',clearFilters,{className:'erp-button erp-clear-filters'})),
-      dated&&h('div',{className:'erp-toolbar erp-report-dates'},dateField('From',from,setFrom,{max:through||undefined}),dateField('Through',through,setThrough,{min:from||undefined})),
+      dated&&h('div',{className:'erp-toolbar erp-report-dates'},
+        salesReport&&h('label',{className:'erp-field'},'Sales month',h('input',{type:'month',value:salesMonth,onChange:event=>changeSalesMonth(event.target.value)})),
+        dateField('From',from,setFrom,{max:through||undefined}),dateField('Through',through,setThrough,{min:from||undefined})),
       h('div',{className:'erp-table-wrap'},h('table',{className:'erp-table'},
         h('thead',null,h('tr',null,columns.map(column=>sortHeader(column,sort,setSort)),!feature.report&&h('th',{scope:'col'},'Actions'))),
         h('tbody',null,filtered.slice((page-1)*20,page*20).map(row=>{
@@ -930,5 +1064,5 @@ export function makeERPComponents({React,Link,useLocation,useNavigate,useParams,
     const alias=pathname.match(/^\/demo\/operations\/([^/]+)$/)?.[1];
     return workspaceLabels.get(direct||alias)?.label||features[direct||alias]?.label;
   };
-  return {Login,Operations,TopBar,SidebarFunctions,WorkspaceGrid,DashboardHero,DashboardLayout,DashboardMetrics,DashboardOverview,dashboardSnapshot,ContextActions,LegacyRowActions,legacyCanEdit,routeEntries,titleFor};
+  return {Login,Operations,TopBar,SidebarFunctions,WorkspaceGrid,DashboardHero,DashboardLayout,DashboardMetrics,DashboardOverview,dashboardSnapshot,ContextActions,LegacyRowActions,legacyCanEdit,POSShiftGate,routeEntries,titleFor};
 }

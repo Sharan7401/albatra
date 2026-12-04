@@ -21,6 +21,35 @@ const dateField = {invoices:'invoice_date',quotations:'quote_date',purchases:'or
 const isDraft = row => !row?.status || ['draft','new','under_review','prepared','sent'].includes(row.status);
 const locked = row => !isDraft(row);
 export const isArchived=row=>row?.status==='archived';
+export const activePOSShift=state=>(state.posShifts||[]).find(shift=>!shift.closed_at);
+export const allowedPOSSalespeople=(state,branch)=>(state.demoUsers||[]).filter(user=>
+  user.pos_enabled&&!isArchived(user)&&(!branch||!user.branch_id||user.branch_id===branch));
+export function posShiftTotals(state,shift) {
+  const sales=state.invoices.filter(invoice=>invoice.pos_shift_id===shift.id);
+  const receipts=state.customerPayments.filter(payment=>payment.pos_shift_id===shift.id&&payment.status==='posted');
+  const cash=sum(receipts.filter(payment=>payment.method==='cash'),'amount');
+  const card=sum(receipts.filter(payment=>payment.method==='card'),'amount');
+  const invoiced=sum(sales,'total');
+  return {sales:sales.length,invoiced,cash,card,on_account:money(invoiced-cash-card),expected_cash:money(shift.opening_cash+cash)};
+}
+
+function initializePOS(state) {
+  if(state.posShifts)return;
+  state.posShifts=[];
+  for(const [index,name] of ['Ahmed Al Mansoori','Jassim Al Thani','Khalid Al Kubaisi'].entries()) {
+    const suffix=index+1;
+    const email=`pos-sales-${suffix}@example.invalid`;
+    if(!state.demoUsers.some(user=>norm(user.email)===email)) {
+      state.demoUsers.push({id:`demo:pos:salesperson:${suffix}`,name,email,role:'demo-sales',pos_enabled:true,origin:'demo-example'});
+    }
+  }
+}
+
+function posCashAmount(value,label) {
+  const amount=Number(value);
+  if(String(value??'').trim()===''||!Number.isFinite(amount)||amount<0) fail(`Enter a valid ${label} amount.`);
+  return money(amount);
+}
 export const canEdit=(feature,row)=>Boolean(row&&!isArchived(row)&&(feature.master||!locked(row)));
 export const canArchive=(feature,row)=>Boolean(row&&!isArchived(row)&&(feature.master||!row.status||['draft','new'].includes(row.status)));
 const add = (state,entity,row) => { (state[entity] ??= []).unshift(row); };
@@ -583,6 +612,7 @@ export function createDemoRepository(original, imported, storage=globalThis.loca
   const initial=()=>{
     const fresh=seedState(original(),imported);
     if(examples) {addWalkthroughExamples(fresh);addLegacyExamples(fresh);}
+    initializePOS(fresh);
     return fresh;
   };
   let state;
@@ -598,6 +628,7 @@ export function createDemoRepository(original, imported, storage=globalThis.loca
       state.demoAccounts.push({id:code,code,name,account_type});
     }
     if(!Array.isArray(state.products)||!state.stock||!state.profile) fail('Invalid saved demo data.');
+    initializePOS(state);
   } catch { state=initial();startupError='Saved demo data was unavailable. The sample dataset was opened.'; }
   if(examples&&(state.examplesVersion!==EXAMPLES_VERSION||state.legacyExampleVersion!==legacyVersion())) {
     try {
@@ -691,23 +722,60 @@ export function createDemoRepository(original, imported, storage=globalThis.loca
       audit(s,feature,row,action);
     }),
     import:(preview,filename)=>commit(s=>applyImport(s,preview,filename)),
-    pos:({seller,branch,lines,method,tendered})=>commit(s=>{
+    setPOSPermission:(userId,enabled)=>commit(s=>{
+      if(s.profile.role!=='demo-admin') fail('Use the Demo Administrator profile to manage POS access.');
+      const user=find(s,'demoUsers',userId);
+      if(!user||isArchived(user)) fail('Choose an active employee.');
+      user.pos_enabled=Boolean(enabled);
+      audit(s,features.users,user,enabled?'POS access granted':'POS access removed');
+    }),
+    openPOSShift:({userId,branch,openingCash})=>commit(s=>{
+      if(activePOSShift(s)) fail('Close the open POS shift before starting another.');
+      const shop=find(s,'branches',branch);
+      if(!shop||isArchived(shop)) fail('Select an active branch.');
+      const user=allowedPOSSalespeople(s,branch).find(employee=>employee.id===userId);
+      if(!user) fail('Choose a salesperson with POS access for this branch.');
+      const shift={id:id(),salesperson_id:user.id,salesperson:user.name,branch_id:branch,
+        branch_name:shop.name,opened_at:new Date().toISOString(),opening_cash:posCashAmount(openingCash,'opening cash')};
+      add(s,'posShifts',shift);
+      audit(s,features['sales-invoices'],{...shift,number:shift.salesperson},'POS shift opened');
+      return shift.id;
+    }),
+    closePOSShift:({shiftId,countedCash})=>commit(s=>{
+      const shift=activePOSShift(s);
+      if(!shift||shift.id!==shiftId) fail('This POS shift is already closed.');
+      const totals=posShiftTotals(s,shift);
+      const counted=String(countedCash??'').trim()===''?null:posCashAmount(countedCash,'counted cash');
+      Object.assign(shift,totals,{closed_at:new Date().toISOString(),counted_cash:counted,
+        cash_difference:counted===null?null:money(counted-totals.expected_cash)});
+      audit(s,features['sales-invoices'],{...shift,number:shift.salesperson},'POS shift closed');
+      return shift.id;
+    }),
+    pos:({shiftId,lines,method,tendered})=>commit(s=>{
       const feature=features['sales-invoices'];
-      if(!lines.length||!seller.trim()||!find(s,'branches',branch)) fail('Enter salesperson, branch and items.');
-      const total=totalFor(lines);
-      if (!Number.isFinite(Number(tendered))||Number(tendered)<0) fail('Tendered amount is invalid.');
-      const paid=method==='credit'?0:money(Math.min(tendered||total,total));
+      const shift=activePOSShift(s);
+      if(!shift||shift.id!==shiftId) fail('Log in to POS to complete a sale.');
+      const {salesperson:seller,salesperson_id,branch_id:branch}=shift;
+      if(!allowedPOSSalespeople(s,branch).some(user=>user.id===salesperson_id)) fail('The salesperson no longer has POS access. Log out and choose another salesperson.');
+      if(!['cash','card','credit'].includes(method)) fail('Choose a payment method.');
+      if(!Array.isArray(lines)||!lines.length) fail('Add at least one item.');
+      const sale={items:lines};
+      validate(s,{...feature,fields:[]},sale);
+      const {items:saleLines,total}=sale;
+      const received=method==='credit'?0:String(tendered??'').trim()===''?total:posCashAmount(tendered,'tendered');
+      const paid=money(Math.min(received,total));
       const orderNumber=allocate(s,'orders'),invoiceNumber=allocate(s,'invoices');
-      const order={id:id(),order_number:orderNumber,branch_id:branch,salesperson:seller,customer_name:'Walk-in customer',order_date:today(),items:lines,total,status:'completed',amount_paid:paid,payment_status:paid===total?'paid':paid?'partial':'unpaid'};
-      const row=linkNames(s,{id:id(),invoice_number:invoiceNumber,order_id:order.id,branch_id:branch,customer_name:order.customer_name,salesperson:seller,sales_channel:'pos',payment_method:method,invoice_date:today(),date:today(),items:lines,total,status:order.payment_status,amount_paid:paid,balance:money(total-paid)});
-      move(s,row,lines,branch,-1,'POS sale');
+      const attribution={salesperson:seller,salesperson_id,pos_shift_id:shift.id};
+      const order={id:id(),order_number:orderNumber,branch_id:branch,...attribution,customer_name:'Walk-in customer',order_date:today(),items:saleLines,total,status:'completed',amount_paid:paid,payment_status:paid===total?'paid':paid?'partial':'unpaid'};
+      const row=linkNames(s,{id:id(),invoice_number:invoiceNumber,order_id:order.id,branch_id:branch,customer_name:order.customer_name,...attribution,sales_channel:'pos',payment_method:method,invoice_date:today(),date:today(),items:saleLines,total,status:order.payment_status,amount_paid:paid,balance:money(total-paid)});
+      move(s,row,saleLines,branch,-1,'POS sale');
       order.invoice_id=row.id;
       add(s,'orders',order);add(s,'invoices',row);
-      if(paid)add(s,'customerPayments',{id:id(),number:allocate(s,'customerPayments'),source_id:row.id,branch_id:branch,date:today(),amount:paid,method,status:'posted',customer_name:order.customer_name});
+      if(paid)add(s,'customerPayments',{id:id(),number:allocate(s,'customerPayments'),source_id:row.id,branch_id:branch,date:today(),amount:paid,method,status:'posted',customer_name:order.customer_name,pos_shift_id:shift.id});
       journal(s,row,'invoice',total,'POS invoice');
       if(paid) journal(s,row,'customerPayment',paid,'POS receipt');
       audit(s,feature,row,'POS checkout');
-      return {orderNumber,invoiceNumber,invoiceId:row.id,seller,total,paid,change:method==='credit'?0:money(Math.max(0,(tendered||total)-total)),branch:row.branch_name};
+      return {orderNumber,invoiceNumber,invoiceId:row.id,seller,total,paid,change:method==='cash'?money(Math.max(0,received-total)):0,branch:row.branch_name};
     }),
   };
   return api;

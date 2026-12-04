@@ -84,26 +84,33 @@ patch('function e2e(){return o.jsx(kF,{children:o.jsxs(Ze,{element:o.jsx($fe,{})
   'function e2e(){return o.jsxs(kF,{children:[o.jsx(Ze,{path:"login",element:o.jsx(Mfe,{children:o.jsx(erpUI.Login,{})})}),o.jsxs(Ze,{element:o.jsx(Mfe,{children:o.jsx($fe,{})}),children:[o.jsx(Ze,{index:!0,element:o.jsx(RPe,{})}),o.jsx(Ze,{path:"dashboard",element:o.jsx(RPe,{})}),o.jsx(Ze,{path:"operations/:feature",element:o.jsx(erpUI.Operations,{})}),...erpUI.routeEntries.map(([path,key])=>o.jsx(Ze,{path,element:o.jsx(erpUI.Operations,{featureKey:key})},path)),');
 patch('path:"*",element:o.jsx(NF,{to:"/demo",replace:!0})})]})})}let Ts',
   'path:"*",element:o.jsx(NF,{to:"/demo",replace:!0})})]})]})}let Ts');
-patch('function JPe(){var L,$;const{data:e,add:t,update:n}=Ml()','function JPe(){var L,$;const{data:e,repository:erpRepository}=Ml()');
+patch('function JPe(){var L,$;const{data:e,add:t,update:n}=Ml()','function JPe(){return o.jsx(erpUI.POSShiftGate,{Terminal:erpDemoPOSTerminal})}function erpDemoPOSTerminal({shift,onCartChange}){var $;const{data:e,repository:erpRepository}=Ml()');
 const posStart=code.indexOf('I=()=>{const M=r.trim();');
 const posEnd=code.indexOf(';return o.jsxs',posStart);
-patch(code.slice(posStart,posEnd),'I=()=>{try{const lines=d.map(x=>({product_id:x.product_id,name:x.name,sku:x.sku,quantity:x.quantity,unit_price:x.price,total:be(x.price*x.quantity)}));const result=erpRepository.pos({seller:r,branch:a,lines,method:p,tendered:Number(v)});b(result);h([]);w("");j("")}catch(error){j(error.message)}}');
-const posFunctionStart=code.indexOf('function JPe(){');
-const posFunctionEnd=code.indexOf('function ',posFunctionStart+12);
+patch(code.slice(posStart,posEnd),'I=()=>{try{const lines=d.map(x=>({product_id:x.product_id,quantity:x.quantity,unit_price:x.price}));const result=erpRepository.pos({shiftId:shift.id,lines,method:p,tendered:v});b(result);h([]);w("");j("")}catch(error){j(error.message)}};_.useEffect(()=>onCartChange(d.length),[d.length,onCartChange])');
+const posFunctionStart=code.indexOf('function erpDemoPOSTerminal(');
+const posFunctionEnd=code.indexOf('function ',posFunctionStart+10);
 const posFunction=code.slice(posFunctionStart,posFunctionEnd);
 let demoPOS=posFunction;
 function patchPOS(before,after) {
   if (!demoPOS.includes(before) || demoPOS.indexOf(before)!==demoPOS.lastIndexOf(before)) throw new Error('POS integration point changed: '+before);
   demoPOS=demoPOS.replace(before,()=>after);
 }
-patchPOS('e.branches[0]', 'e.branches.find(branch=>branch.id===e.profile.branch_id&&!erpArchived(branch))||e.branches.find(branch=>!erpArchived(branch))');
+patchPOS('[r,i]=_.useState(FS[0]),[a,s]=_.useState(((L=e.branches[0])==null?void 0:L.id)||"")','r=shift.salesperson,a=shift.branch_id');
+patchPOS('e.orders.filter(M=>String(M.salesperson||"")===r.trim()),[e.orders,r]', 'e.orders.filter(M=>M.salesperson_id?M.salesperson_id===shift.salesperson_id:M.salesperson===r),[e.orders,r,shift.salesperson_id]');
 patchPOS('O=e.products.filter(M=>M.status!=="archived")','O=e.products.filter(M=>!erpArchived(M)).map(M=>({...M,available:erpStock(e,M.id,a)}))');
 patchPOS('${q.name} ${q.sku}', '${q.name} ${q.sku} ${q.barcode||""} ${q.part_number||""}');
 patchPOS('String(V.sku||"").toLowerCase()===U','[V.sku,V.barcode,V.part_number].some(value=>String(value||"").toLowerCase()===U)');
 patchPOS('No sample part matches that SKU.','No part matches that barcode, SKU, or part number.');
 patchPOS('const U=d.find(q=>q.product_id===M.id);h(U?', 'const U=d.find(q=>q.product_id===M.id);if((U?.quantity||0)+1>M.available){j("The cart already contains the available stock at this branch.");return}h(U?');
-patchPOS('onChange:M=>s(M.target.value)', 'onChange:M=>{s(M.target.value);j("")},"aria-label":"POS branch"');
-patchPOS('children:e.branches.map','children:e.branches.filter(branch=>!erpArchived(branch)).map');
+const posHeaderStart=demoPOS.indexOf('subtitle:"One counter login');
+const posHeaderEnd=demoPOS.indexOf('}),o.jsx("div",{className:"rounded-xl border border-brand',posHeaderStart);
+if(posHeaderStart<0||posHeaderEnd<0)throw new Error('POS header not found.');
+patchPOS(demoPOS.slice(posHeaderStart,posHeaderEnd),'subtitle:"Sales are recorded under the salesperson signed into this shift.",crumbs:[{label:"Sales"},{label:"POS Terminal"}]');
+const salespersonStart=demoPOS.indexOf('o.jsxs("div",{children:[o.jsx("label"');
+const salespersonEnd=demoPOS.indexOf('o.jsxs("div",{className:"rounded-lg border border-border divide-y divide-border/60 max-h-[210px]',salespersonStart);
+if(salespersonStart<0||salespersonEnd<0)throw new Error('POS salesperson field not found.');
+patchPOS(demoPOS.slice(salespersonStart,salespersonEnd),'');
 patchPOS('}),o.jsx("button",{onClick:()=>b(null)', '}),o.jsx(ti,{to:"/demo/sales-invoices?record="+encodeURIComponent(y.invoiceId),className:"erp-button",children:"Open invoice "+y.invoiceNumber}),o.jsx("button",{onClick:()=>b(null)');
 patchPOS('value:v,onChange:M=>w(M.target.value),placeholder:`Cash received (${k.total})`', 'value:v,onChange:M=>w(M.target.value),"aria-label":p==="cash"?"Cash received":"Card amount",placeholder:`${p==="cash"?"Cash received":"Card amount"} (${k.total})`');
 patch(posFunction,demoPOS);
