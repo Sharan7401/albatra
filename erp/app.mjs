@@ -59,6 +59,7 @@ const entrySources={
   history:['stock-receipts','New stock receipt'],
 };
 const ordinaryColumns=[['number','Record'],['name','Name / description'],['account','Account / location'],['date','Date'],['status','Status'],['total','Total / qty']];
+const bankLedgerAccounts=state=>new Set((state.bankAccounts||[]).filter(bank=>!isArchived(bank)&&bank.account_id).map(bank=>bank.account_id));
 const itemColumns=[['number','Item code'],['name','Item description'],['manufacturer','Manufacturer part #'],['classification','Category / brand'],['status','Status'],['quantity','On hand']];
 function recordColumns(feature) {
   if(feature.report==='sales')return [['number','Invoice'],['account','Customer'],['branch','Branch'],['channel','Sales channel'],['salesperson','Salesperson'],['date','Invoice date'],['status','Status'],['total','Invoiced amount']];
@@ -581,7 +582,8 @@ export function makeERPComponents({React,Link,useLocation,useNavigate,useParams,
       case 'movements':return view(state.movements,'movements');
       case 'journal':return view(posted(state.journal),'journal');
       case 'banks': {
-        const bankAccounts=new Set((state.bankAccounts||[]).filter(bank=>!isArchived(bank)).map(bank=>bank.account_id));
+        const bankAccounts=bankLedgerAccounts(state);
+        if(!bankAccounts.size&&state.demoAccounts.some(account=>account.id==='1010'&&!isArchived(account)))bankAccounts.add('1010');
         return scopedPosted(state.journal).flatMap(entry=>(entry.lines||[]).flatMap((line,index)=>{
           if(!bankAccounts.has(line.account))return [];
           return [{...toRow(state,entry,'journal'),id:entry.id+'|'+index,account:line.account_name,total:line.debit-line.credit}];
@@ -719,6 +721,7 @@ export function makeERPComponents({React,Link,useLocation,useNavigate,useParams,
     const periodStart=recentSales?new Date(Date.parse(periodEnd)-6*86400000).toISOString().slice(0,10):'';
     const detailParam=search.get('record');
     const salesReport=feature.report==='sales';
+    const pooledBankReport=feature.report==='banks'&&!bankLedgerAccounts(data).size;
     useEffect(()=>{if(detailParam){setSelected(detailParam);setMode('detail');}},[detailParam]);
     const newParam=search.get('new');
     const sourceParam=search.get('source')||'';
@@ -784,7 +787,7 @@ export function makeERPComponents({React,Link,useLocation,useNavigate,useParams,
     const linkedInvoice=feature.report==='invoicedDeliveries'&&find(data,'invoices',record?.invoice_id);
     const sourceKey=({invoices:'sales-invoices',purchases:'purchase-orders',deliveries:'deliveries',journal:'journal-entries',customerPayments:'customer-receipt-vouchers',supplierPayments:'supplier-payment-vouchers',products:'items'})[destination];
     return h('div',{className:'erp-space erp-record-page'},
-      title(feature.label,feature.report==='priorDeliveries'?`Calendar year ${Number(today().slice(0,4))-1} · Awaiting delivery or invoice · Requires client validation`:feature.proposed?'Proposed workflow · Requires client validation':recentSales?'Invoices from the last seven days.':undefined,
+      title(feature.label,feature.report==='priorDeliveries'?`Calendar year ${Number(today().slice(0,4))-1} · Awaiting delivery or invoice · Requires client validation`:feature.proposed?'Proposed workflow · Requires client validation':recentSales?'Invoices from the last seven days.':pooledBankReport?'Showing the demo Cash and bank ledger. Link a ledger account in Banks to report on a specific account.':undefined,
         feature.report?h('div',{className:'erp-actions'},
           feature.report==='financial'&&link('Trial balance, P&L and balance sheet',routeFor('account-statements')),
           feature.key==='inventory-report'&&link('Stock movements',routeFor('movement-report')),
